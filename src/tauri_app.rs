@@ -50,6 +50,8 @@ pub struct TauriSettings {
     pub radar_metres: u32,
     pub nearby_metres: f32,
     pub auto_checkin: bool,
+    pub auto_check_updates: bool,
+    pub auto_install_updates: bool,
     pub overlay_hotkey: String,
     pub hoyoplay_dir: String,
     pub tracing_level: TracingLevel,
@@ -74,6 +76,8 @@ impl Default for TauriSettings {
             radar_metres: crate::chest_watch::NEAR_METRES as u32,
             nearby_metres: 80.0,
             auto_checkin: true,
+            auto_check_updates: true,
+            auto_install_updates: false,
             overlay_hotkey: "CapsLock".to_owned(),
             hoyoplay_dir: String::new(),
             tracing_level: TracingLevel::Default,
@@ -137,6 +141,7 @@ struct Backend {
     map_overlay_enabled: Arc<std::sync::atomic::AtomicBool>,
     overlay_edit_mode: Arc<std::sync::atomic::AtomicBool>,
     hud_wants_visible: Arc<std::sync::atomic::AtomicBool>,
+    updater: Arc<crate::update::UpdateManager>,
     rt: tokio::runtime::Handle,
 }
 
@@ -404,6 +409,7 @@ struct HubSnapshot {
     onslaught_next_start: Option<i64>,
     abyss_end_fallback: Option<i64>,
     theater_end_fallback: Option<i64>,
+    update: crate::update::UpdateSnapshot,
 }
 
 #[derive(Serialize)]
@@ -1503,6 +1509,7 @@ fn get_hub_snapshot(backend: tauri::State<'_, Arc<Backend>>) -> HubSnapshot {
         onslaught_next_start,
         abyss_end_fallback,
         theater_end_fallback,
+        update: backend.updater.snapshot(),
     }
 }
 
@@ -4416,6 +4423,71 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
     autostart::set_enabled(enabled).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn get_update_status(backend: tauri::State<'_, Arc<Backend>>) -> crate::update::UpdateSnapshot {
+    backend.updater.snapshot()
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Arc<Backend>>,
+) -> Result<crate::update::UpdateSnapshot, String> {
+    let mgr = backend.updater.clone();
+    let emit_app = app.clone();
+    let rt = backend.rt.clone();
+    rt.spawn(async move {
+        mgr.check_now(&|| {
+            let _ = emit_app.emit("aaru://updated", ());
+        })
+        .await
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn install_update(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Arc<Backend>>,
+) -> crate::update::UpdateSnapshot {
+    let mgr = backend.updater.clone();
+    let emit_app = app.clone();
+    backend.rt.spawn(async move {
+        let done = mgr
+            .download_and_install(&|| {
+                let _ = emit_app.emit("aaru://updated", ());
+            })
+            .await;
+        if done.status == "ready" {
+            let ver = done.latest_version.unwrap_or_default();
+            let _ = emit_app.emit(
+                "aaru://toast",
+                (
+                    format!("Обновление Aaru v{ver} установлено — перезапустите приложение"),
+                    "ok",
+                ),
+            );
+        } else if let Some(err) = done.error {
+            let _ = emit_app.emit("aaru://toast", (err, "bad"));
+        }
+    });
+    backend.updater.snapshot()
+}
+
+#[tauri::command]
+fn restart_for_update(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Arc<Backend>>,
+) -> Result<(), String> {
+    crate::update::spawn_restarted_exe().map_err(|e| format!("{e:#}"))?;
+    backend
+        .quitting
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    app.exit(0);
+    Ok(())
+}
+
 /// Finds a live `ui/` directory on disk so UI edits take effect on reload (F5 / Ctrl+R)
 /// without rebuilding Rust. Returns `None` when distributed standalone, falling back to
 /// the embedded assets compiled into the binary.
@@ -5104,6 +5176,7 @@ pub fn run(
         map_overlay_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         overlay_edit_mode: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         hud_wants_visible: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        updater: crate::update::UpdateManager::new(),
         rt: rt_handle.clone(),
     });
 
@@ -5759,6 +5832,26 @@ pub fn run(
                     let _ = ev_handle.emit("aaru://updated", ());
                 }),
             );
+            {
+                let ub = setup_backend.clone();
+                let uh = handle.clone();
+                crate::update::start_background(
+                    &setup_backend.rt,
+                    setup_backend.updater.clone(),
+                    Arc::new(move || {
+                        ub.settings
+                            .lock()
+                            .map(|s| (s.auto_check_updates, s.auto_install_updates))
+                            .unwrap_or((true, false))
+                    }),
+                    Arc::new(move |toast_msg| {
+                        let _ = uh.emit("aaru://updated", ());
+                        if let Some(msg) = toast_msg {
+                            let _ = uh.emit("aaru://toast", (msg, "ok"));
+                        }
+                    }),
+                );
+            }
             Ok(())
         })
         .on_window_event(move |window, event| {
@@ -5832,6 +5925,10 @@ pub fn run(
             export_backup_zip,
             autostart_status,
             set_autostart,
+            get_update_status,
+            check_for_updates,
+            install_update,
+            restart_for_update,
             open_hoyolab_login,
             save_hoyolab_cookies,
             set_auto_checkin,

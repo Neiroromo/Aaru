@@ -562,7 +562,29 @@ async function refreshAll(force = false) {
 
 function updateChrome() {
   if (!hub) return;
-  document.getElementById('appVer').textContent = 'v' + hub.app_version;
+  const appVerEl = document.getElementById('appVer');
+  const upd = hub.update;
+  if (appVerEl) {
+    const hasUpd = upd && ['available', 'downloading', 'installing', 'ready'].includes(upd.status);
+    appVerEl.classList.toggle('has-update', !!hasUpd);
+    if (upd?.status === 'ready') {
+      appVerEl.textContent = `v${hub.app_version} · ↻`;
+      appVerEl.title = `Обновление v${upd.latest_version || ''} готово — нажмите для перезапуска`;
+    } else if (upd?.status === 'downloading' || upd?.status === 'installing') {
+      const pct = upd.total_bytes > 0 ? Math.round((upd.downloaded_bytes * 100) / upd.total_bytes) : 0;
+      appVerEl.textContent = upd.status === 'installing' ? 'Установка...' : `↓ ${pct}%`;
+      appVerEl.title = `Загрузка обновления v${upd.latest_version || ''}`;
+    } else if (upd?.status === 'available') {
+      appVerEl.textContent = `v${hub.app_version} · ↑`;
+      appVerEl.title = `Доступна новая версия v${upd.latest_version || ''} — нажмите для обновления`;
+    } else {
+      appVerEl.textContent = 'v' + hub.app_version;
+      appVerEl.title = 'Проверить обновления Aaru';
+    }
+  }
+  if (document.getElementById('sp-updates-live')) {
+    renderSettingsUpdateLive();
+  }
   document.getElementById('langBtn').textContent = hub.language.toUpperCase();
   document.getElementById('sidebar').classList.toggle('collapsed', hub.sidebar_collapsed);
   document.getElementById('launchBtnText').textContent = hub.game_running ? 'Перезапустить Genshin' : 'Запустить Genshin';
@@ -824,7 +846,48 @@ function renderHub() {
   const hcRem = note ? Math.max(0, (note.home_coin_recovery_secs || 0) - elapsed) : 0;
   const trRem = note ? Math.max(0, (note.transformer_secs || 0) - elapsed) : 0;
 
+  const upd = hub.update;
+  const showUpdBanner = upd && (
+    (upd.status === 'available' && window._dismissedUpdateVer !== upd.latest_version) ||
+    upd.status === 'downloading' ||
+    upd.status === 'installing' ||
+    upd.status === 'ready'
+  );
+  const updPct = upd && upd.total_bytes > 0 ? Math.min(100, Math.round((upd.downloaded_bytes * 100) / upd.total_bytes)) : 0;
+  const updBannerHtml = showUpdBanner ? `
+    <div class="upd-banner ${upd.status === 'ready' ? 'ready' : ''}">
+      <div style="min-width:0;flex:1;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="live-dot ${upd.status === 'ready' ? '' : 'warn'}"></span>
+          <strong>${upd.status === 'ready'
+            ? `Обновление Aaru v${esc(upd.latest_version || '')} установлено`
+            : upd.status === 'installing'
+              ? `Установка Aaru v${esc(upd.latest_version || '')}...`
+              : upd.status === 'downloading'
+                ? `Загрузка Aaru v${esc(upd.latest_version || '')}... ${updPct}%`
+                : `Доступна новая версия Aaru v${esc(upd.latest_version || '')}`}</strong>
+          <span class="sub" style="margin:0;font-family:var(--font-mono);">v${esc(upd.current_version)} → v${esc(upd.latest_version || '')}</span>
+        </div>
+        ${upd.status === 'downloading' || upd.status === 'installing' ? `
+          <div class="progress" style="margin-top:8px;height:5px;"><div style="width:${upd.status === 'installing' ? 100 : updPct}%;"></div></div>
+          <div class="sub" style="margin-top:4px;font-family:var(--font-mono);font-size:11px;">${upd.status === 'installing' ? 'Замена исполняемого файла...' : `${fmtBytesMb(upd.downloaded_bytes)} / ${fmtBytesMb(upd.total_bytes)}`}</div>
+        ` : `<div class="sub" style="margin-top:3px;">${upd.status === 'ready' ? 'Перезапустите приложение, чтобы применить новую версию.' : 'Нажмите «Обновить», чтобы скачать и установить новую версию автоматически.'}</div>`}
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+        ${upd.status === 'ready' ? `
+          <button class="btn btn-primary btn-sm" onclick="doRestartForUpdate()">Перезапустить</button>
+        ` : upd.status === 'available' ? `
+          <button class="btn btn-primary btn-sm" onclick="doInstallUpdate()">Обновить</button>
+          <button class="btn btn-sm" onclick="openSettings('updates')">Подробнее</button>
+          <button class="btn btn-ghost btn-sm btn-icon" onclick="window._dismissedUpdateVer='${esc(upd.latest_version || '')}';renderHub()" title="Скрыть">✕</button>
+        ` : `
+          <button class="btn btn-sm" onclick="openSettings('updates')">Статус</button>
+        `}
+      </div>
+    </div>` : '';
+
   document.getElementById('page-hub').innerHTML = `
+    ${updBannerHtml}
     ${(hub.capture_progress.failed || hub.capture_error) ? `
       <div class="banner-err">
         <div><strong>${esc(hub.capture_error || 'Ключ сессии не получен')}</strong><div class="sub">Перезапустите Genshin Impact через Aaru для возобновления синхронизации.</div></div>
@@ -4211,6 +4274,7 @@ async function openSettings(tab = 'general') {
         <button class="nav-item ${tab==='capture'?'active':''}" onclick="switchSetTab('capture',this)">Захват и Игра</button>
         <button class="nav-item ${tab==='good'?'active':''}" onclick="switchSetTab('good',this)">Экспорт GOOD</button>
         <button class="nav-item ${tab==='accounts'?'active':''}" onclick="switchSetTab('accounts',this)">Аккаунты</button>
+        <button class="nav-item ${tab==='updates'?'active':''}" onclick="switchSetTab('updates',this)">Обновления${hub?.update && ['available','downloading','installing','ready'].includes(hub.update.status) ? ' <span class="live-dot warn" style="width:6px;height:6px;margin-left:auto;"></span>' : ''}</button>
         <button class="nav-item ${tab==='backup'?'active':''}" onclick="switchSetTab('backup',this)">Бэкап данных</button>
         <button class="nav-item ${tab==='diag'?'active':''}" onclick="switchSetTab('diag',this)">Power Tools</button>
       </div>
@@ -4288,6 +4352,25 @@ async function openSettings(tab = 'general') {
           }).join('') || `<div class="sub">Сначала войдите в игру при включённом захвате, чтобы появился игровой профиль.</div>`}
           <button class="btn btn-sm" onclick="invoke('open_folder',{kind:'profiles'})">Открыть папку профилей</button>
         </div>
+        <div class="settings-pane ${tab==='updates'?'active':''}" id="sp-updates">
+          <div class="kicker">Обновления приложения</div>
+          <div id="sp-updates-live"></div>
+          <div class="kicker" style="margin-top:14px;">Автообновление</div>
+          <div class="list-row">
+            <div>
+              <strong>Автоматически проверять обновления</strong>
+              <div class="sub">При запуске Aaru и каждые 4 часа</div>
+            </div>
+            <span class="switch ${s.auto_check_updates !== false ? 'on' : ''}" onclick="toggleSettingFlag('auto_check_updates',this)"></span>
+          </div>
+          <div class="list-row">
+            <div>
+              <strong>Автоматически скачивать и устанавливать</strong>
+              <div class="sub">Скачивает новую версию в фоне и предлагает перезапустить Aaru</div>
+            </div>
+            <span class="switch ${s.auto_install_updates ? 'on' : ''}" onclick="toggleSettingFlag('auto_install_updates',this)"></span>
+          </div>
+        </div>
         <div class="settings-pane ${tab==='backup'?'active':''}" id="sp-backup">
           <div class="kicker">Резервная копия</div>
           <div class="list-row"><div><strong>Экспорт архива (.zip)</strong><div class="sub">Профили, отметки карты, цели планировщика</div></div><button class="btn btn-primary btn-sm" onclick="doExportBackup()">Создать бэкап</button></div>
@@ -4300,6 +4383,126 @@ async function openSettings(tab = 'general') {
       </div>
     </div>`;
   openModal('modal-settings');
+  renderSettingsUpdateLive();
+}
+
+function fmtBytesMb(bytes) {
+  if (!bytes || bytes <= 0) return '0 МБ';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' МБ';
+}
+
+function renderReleaseNotesHtml(md) {
+  if (!md) return '';
+  return esc(md)
+    .split(/\r?\n/)
+    .map(line => {
+      const t = line.trim();
+      if (!t) return '<div style="height:6px;"></div>';
+      if (t.startsWith('### ')) return `<div class="upd-rn-h3">${t.slice(4)}</div>`;
+      if (t.startsWith('## ')) return `<div class="upd-rn-h2">${t.slice(3)}</div>`;
+      const fmtInline = s => s
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/`([^`]+)`/g, '<code class="upd-rn-code">$1</code>');
+      if (t.startsWith('- ')) return `<div class="upd-rn-li">• ${fmtInline(t.slice(2))}</div>`;
+      return `<div class="upd-rn-p">${fmtInline(t)}</div>`;
+    })
+    .join('');
+}
+
+function renderSettingsUpdateLive() {
+  const el = document.getElementById('sp-updates-live');
+  if (!el) return;
+  const u = hub?.update || { current_version: hub?.app_version || '—', status: 'idle' };
+  const pct = u.total_bytes > 0 ? Math.min(100, Math.round((u.downloaded_bytes * 100) / u.total_bytes)) : 0;
+  const busy = u.status === 'checking' || u.status === 'downloading' || u.status === 'installing';
+  const statusMap = {
+    idle: { dot: 'paused', text: 'Проверка ещё не выполнялась' },
+    checking: { dot: 'warn', text: 'Проверка обновлений на GitHub...' },
+    up_to_date: { dot: '', text: 'Установлена последняя версия' },
+    available: { dot: 'warn', text: `Доступна новая версия v${u.latest_version || ''}` },
+    downloading: { dot: 'warn', text: `Загрузка v${u.latest_version || ''} (${pct}%)` },
+    installing: { dot: 'warn', text: 'Замена исполняемого файла...' },
+    ready: { dot: '', text: `Версия v${u.latest_version || ''} установлена — нужен перезапуск` },
+    error: { dot: 'bad', text: u.error || 'Ошибка обновления' },
+  };
+  const sm = statusMap[u.status] || statusMap.idle;
+  const lastCheck = u.last_checked_at
+    ? new Date(u.last_checked_at * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+    : null;
+
+  el.innerHTML = `
+    <div class="acc-hoyo-card ${u.status === 'ready' ? 'has-key' : ''}">
+      <div class="acc-hoyo-row">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:14px;">Aaru v${esc(u.current_version)}</strong>
+            ${u.latest_version && u.latest_version !== u.current_version ? `<span class="region-tag">→ v${esc(u.latest_version)}</span>` : ''}
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;margin-top:4px;font-size:12px;color:var(--text-2);">
+            <span class="live-dot ${sm.dot}"></span>
+            <span>${esc(sm.text)}</span>
+            ${lastCheck ? `<span style="color:var(--text-3);">· ${lastCheck}</span>` : ''}
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          ${u.status === 'ready' ? `
+            <button class="btn btn-primary btn-sm" onclick="doRestartForUpdate()">Перезапустить и применить</button>
+          ` : u.status === 'available' ? `
+            <button class="btn btn-primary btn-sm" onclick="doInstallUpdate()">Скачать и установить</button>
+          ` : `
+            <button class="btn btn-primary btn-sm" ${busy ? 'disabled' : ''} onclick="doCheckForUpdates()">${u.status === 'checking' ? 'Проверка...' : 'Проверить обновления'}</button>
+          `}
+          ${u.release_url ? `<button class="btn btn-sm" onclick="invoke('open_external_url',{url:'${esc(u.release_url)}'})">GitHub</button>` : ''}
+        </div>
+      </div>
+      ${(u.status === 'downloading' || u.status === 'installing') ? `
+        <div style="margin-top:4px;">
+          <div class="progress" style="height:6px;margin-top:4px;"><div style="width:${u.status === 'installing' ? 100 : pct}%;"></div></div>
+          <div class="sub" style="font-family:var(--font-mono);font-size:11px;margin-top:4px;">
+            ${u.status === 'installing' ? 'Проверка подписи и замена aaru.exe...' : `${fmtBytesMb(u.downloaded_bytes)} / ${fmtBytesMb(u.total_bytes)} (${pct}%)`}
+          </div>
+        </div>
+      ` : ''}
+      ${u.release_notes && (u.status === 'available' || u.status === 'ready' || u.status === 'up_to_date') ? `
+        <div class="upd-notes-box">
+          <div class="upd-notes-hd">${esc(u.release_name || ('Aaru v' + (u.latest_version || u.current_version)))}</div>
+          <div class="upd-notes-body">${renderReleaseNotesHtml(u.release_notes)}</div>
+        </div>
+      ` : ''}
+    </div>`;
+}
+
+async function doCheckForUpdates() {
+  try {
+    const snap = await invoke('check_for_updates');
+    if (hub) hub.update = snap;
+    updateChrome();
+    if (currentPage === 'hub') renderHub();
+    if (snap.status === 'up_to_date') showToast('Установлена актуальная версия Aaru', 'ok');
+    else if (snap.status === 'available') showToast(`Доступна новая версия Aaru v${snap.latest_version}`, 'info');
+    else if (snap.status === 'error' && snap.error) showToast(snap.error, 'bad');
+  } catch (e) {
+    showToast('Ошибка проверки обновлений: ' + e, 'bad');
+  }
+}
+
+async function doInstallUpdate() {
+  try {
+    const snap = await invoke('install_update');
+    if (hub) hub.update = snap;
+    updateChrome();
+    if (currentPage === 'hub') renderHub();
+  } catch (e) {
+    showToast('Ошибка установки обновления: ' + e, 'bad');
+  }
+}
+
+async function doRestartForUpdate() {
+  try {
+    await invoke('restart_for_update');
+  } catch (e) {
+    showToast('Не удалось перезапустить Aaru: ' + e, 'bad');
+  }
 }
 function switchSetTab(tab, btn) {
   const root = document.getElementById('modal-settings');

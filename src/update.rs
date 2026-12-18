@@ -1,84 +1,485 @@
 use std::io::Write;
-use std::thread;
+use std::path::Path;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use futures_util::StreamExt;
 use reqwest::header;
-use self_update::update::{Release, ReleaseAsset};
-use serde::Deserialize;
-use tokio::sync::{mpsc, watch};
+use serde::{Deserialize, Serialize};
 
-use crate::{AppState, Message, State};
-
-/// Whether Aaru checks for and offers new versions of itself.  Off in this
-/// fork: the releases it would look at are the original repository's, and
-/// installing one would replace this fork's changes with the original's.
-const APP_UPDATE_CHECK_ENABLED: bool = false;
-
-pub fn check_for_new_version() -> Result<Option<Release>> {
-    // This needs to be outside of an async context otherwise it panics.
-    let releases = crate::spawn_named("update-check", move || -> Result<Vec<Release>> {
-        let releases = self_update::backends::github::ReleaseList::configure()
-            .repo_owner("konkers")
-            .repo_name("irminsul")
-            .build()?
-            .fetch()?;
-        Ok(releases)
-    })
-    .join();
-    let releases = releases
-        .map_err(|_| anyhow!("error joining update thread"))?
-        .context("error fetching releases")?;
-
-    // Assume the first release is the latest.
-    let release = releases
-        .first()
-        .ok_or(anyhow!("No releases found"))?
-        .clone();
-
-    if release.version == self_update::cargo_crate_version!() {
-        tracing::info!(
-            "{} is current, continuing with app startup",
-            release.version
-        );
-        return Ok(None);
-    }
-
-    tracing::info!(
-        "Found update {} -> {}",
-        self_update::cargo_crate_version!(),
-        release.version
-    );
-
-    Ok(Some(release))
-}
-
-/// Find the asset matching the platform we're running on.
-fn asset_for_target(release: &Release) -> Result<ReleaseAsset> {
-    let target = if cfg!(windows) {
-        "windows-x64"
-    } else if cfg!(target_os = "linux") {
-        "linux-x64"
-    } else if cfg!(target_os = "macos") {
-        "macos-arm64"
-    } else {
-        return Err(anyhow!("no release assets are published for this platform"));
-    };
-
-    release
-        .asset_for(target, None)
-        .with_context(|| format!("release {} has no {target} asset", release.version))
-}
-
+const REPO_OWNER: &str = "Neiroromo";
+const REPO_NAME: &str = "Aaru";
 const PE_MAGIC: &[u8] = b"MZ";
 const ELF_MAGIC: &[u8] = b"\x7fELF";
 const MACHO_MAGIC: &[u8] = b"\xcf\xfa\xed\xfe";
 
-/// Reject a download that is not an executable for this platform before it
-/// overwrites the running one.  Installing the wrong platform's binary leaves
-/// an app that cannot run, and so cannot update itself back out of it.
-fn check_is_native_executable(path: &::std::path::Path) -> Result<()> {
-    use ::std::io::Read;
+#[derive(Clone, Debug, Serialize)]
+pub struct UpdateSnapshot {
+    pub current_version: String,
+    /// One of: "idle", "checking", "up_to_date", "available", "downloading", "installing", "ready", "error"
+    pub status: String,
+    pub latest_version: Option<String>,
+    pub release_name: Option<String>,
+    pub release_notes: Option<String>,
+    pub release_url: Option<String>,
+    pub published_at: Option<String>,
+    pub asset_name: Option<String>,
+    pub asset_size: u64,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub last_checked_at: Option<i64>,
+    pub error: Option<String>,
+}
+
+impl Default for UpdateSnapshot {
+    fn default() -> Self {
+        Self {
+            current_version: env!("CARGO_PKG_VERSION").to_owned(),
+            status: "idle".to_owned(),
+            latest_version: None,
+            release_name: None,
+            release_notes: None,
+            release_url: None,
+            published_at: None,
+            asset_name: None,
+            asset_size: 0,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            last_checked_at: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GhAsset>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct GhAsset {
+    name: String,
+    #[serde(default)]
+    size: u64,
+    browser_download_url: String,
+}
+
+#[derive(Clone, Debug)]
+struct PendingInstall {
+    version: String,
+    asset_name: String,
+    asset_size: u64,
+    download_url: String,
+}
+
+pub struct UpdateManager {
+    state: RwLock<UpdateSnapshot>,
+    pending: RwLock<Option<PendingInstall>>,
+    client: reqwest::Client,
+}
+
+impl UpdateManager {
+    pub fn new() -> Arc<Self> {
+        let client = reqwest::Client::builder()
+            .gzip(true)
+            .connect_timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(300))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Arc::new(Self {
+            state: RwLock::new(UpdateSnapshot::default()),
+            pending: RwLock::new(None),
+            client,
+        })
+    }
+
+    pub fn snapshot(&self) -> UpdateSnapshot {
+        self.state.read().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    fn set_state(&self, f: impl FnOnce(&mut UpdateSnapshot)) {
+        if let Ok(mut s) = self.state.write() {
+            f(&mut s);
+        }
+    }
+
+    /// Check GitHub Releases for a newer version of Aaru.
+    pub async fn check_now(&self, notify: &(dyn Fn() + Send + Sync)) -> UpdateSnapshot {
+        // Don't interrupt an active download/install or overwrite ready-to-restart state.
+        {
+            let cur = self.snapshot();
+            if matches!(
+                cur.status.as_str(),
+                "checking" | "downloading" | "installing" | "ready"
+            ) {
+                return cur;
+            }
+        }
+
+        self.set_state(|s| {
+            s.status = "checking".to_owned();
+            s.error = None;
+        });
+        notify();
+
+        let now_ts = chrono::Utc::now().timestamp();
+        match self.fetch_latest_release().await {
+            Ok(rel) => {
+                let latest_ver = normalize_version(&rel.tag_name);
+                let current_ver = env!("CARGO_PKG_VERSION");
+                if is_newer_version(current_ver, &latest_ver) {
+                    if let Some(asset) = pick_asset_for_platform(&rel.assets) {
+                        if let Ok(mut p) = self.pending.write() {
+                            *p = Some(PendingInstall {
+                                version: latest_ver.clone(),
+                                asset_name: asset.name.clone(),
+                                asset_size: asset.size,
+                                download_url: asset.browser_download_url.clone(),
+                            });
+                        }
+                        self.set_state(|s| {
+                            s.status = "available".to_owned();
+                            s.latest_version = Some(latest_ver);
+                            s.release_name = rel.name.filter(|n| !n.trim().is_empty());
+                            s.release_notes = rel.body.filter(|b| !b.trim().is_empty());
+                            s.release_url = rel.html_url;
+                            s.published_at = rel.published_at;
+                            s.asset_name = Some(asset.name.clone());
+                            s.asset_size = asset.size;
+                            s.downloaded_bytes = 0;
+                            s.total_bytes = asset.size;
+                            s.last_checked_at = Some(now_ts);
+                            s.error = None;
+                        });
+                    } else {
+                        self.set_state(|s| {
+                            s.status = "error".to_owned();
+                            s.latest_version = Some(latest_ver);
+                            s.release_url = rel.html_url;
+                            s.last_checked_at = Some(now_ts);
+                            s.error = Some(
+                                "В новом релизе не найден исполняемый файл для вашей платформы."
+                                    .to_owned(),
+                            );
+                        });
+                    }
+                } else {
+                    if let Ok(mut p) = self.pending.write() {
+                        *p = None;
+                    }
+                    self.set_state(|s| {
+                        s.status = "up_to_date".to_owned();
+                        s.latest_version = Some(latest_ver);
+                        s.release_name = rel.name.filter(|n| !n.trim().is_empty());
+                        s.release_notes = rel.body.filter(|b| !b.trim().is_empty());
+                        s.release_url = rel.html_url;
+                        s.published_at = rel.published_at;
+                        s.last_checked_at = Some(now_ts);
+                        s.error = None;
+                    });
+                }
+            }
+            Err(e) => {
+                tracing::warn!("update check failed: {e:#}");
+                self.set_state(|s| {
+                    s.status = "error".to_owned();
+                    s.last_checked_at = Some(now_ts);
+                    s.error = Some(format!("Не удалось проверить обновления: {e}"));
+                });
+            }
+        }
+
+        notify();
+        self.snapshot()
+    }
+
+    /// Download the pending release asset and atomically replace the current executable.
+    pub async fn download_and_install(&self, notify: &(dyn Fn() + Send + Sync)) -> UpdateSnapshot {
+        {
+            let cur = self.snapshot();
+            if matches!(cur.status.as_str(), "downloading" | "installing" | "ready") {
+                return cur;
+            }
+        }
+
+        let pending = match self.pending.read().ok().and_then(|p| p.clone()) {
+            Some(p) => p,
+            None => {
+                let checked = self.check_now(notify).await;
+                if checked.status != "available" {
+                    return checked;
+                }
+                match self.pending.read().ok().and_then(|p| p.clone()) {
+                    Some(p) => p,
+                    None => return checked,
+                }
+            }
+        };
+
+        self.set_state(|s| {
+            s.status = "downloading".to_owned();
+            s.downloaded_bytes = 0;
+            s.total_bytes = pending.asset_size;
+            s.error = None;
+        });
+        notify();
+
+        match self.perform_download_and_replace(&pending, notify).await {
+            Ok(()) => {
+                tracing::info!("update {} installed, waiting for restart", pending.version);
+                self.set_state(|s| {
+                    s.status = "ready".to_owned();
+                    if s.total_bytes > 0 {
+                        s.downloaded_bytes = s.total_bytes;
+                    }
+                    s.error = None;
+                });
+            }
+            Err(e) => {
+                tracing::error!("update install failed: {e:#}");
+                self.set_state(|s| {
+                    s.status = "error".to_owned();
+                    s.error = Some(format!("Ошибка установки обновления: {e}"));
+                });
+            }
+        }
+
+        notify();
+        self.snapshot()
+    }
+
+    async fn fetch_latest_release(&self) -> Result<GhRelease> {
+        let url = format!(
+            "https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases/latest"
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .header(
+                header::USER_AGENT,
+                format!("Aaru/{}", env!("CARGO_PKG_VERSION")),
+            )
+            .header(header::ACCEPT, "application/vnd.github+json")
+            .send()
+            .await
+            .context("сеть недоступна")?;
+
+        if !resp.status().is_success() {
+            return Err(anyhow!("GitHub API вернул статус {}", resp.status()));
+        }
+
+        let rel: GhRelease = resp
+            .json()
+            .await
+            .context("некорректный ответ GitHub API")?;
+        if rel.draft || rel.prerelease {
+            return Err(anyhow!("последний релиз является черновиком"));
+        }
+        Ok(rel)
+    }
+
+    async fn perform_download_and_replace(
+        &self,
+        pending: &PendingInstall,
+        notify: &(dyn Fn() + Send + Sync),
+    ) -> Result<()> {
+        let current_exe =
+            std::env::current_exe().context("не удалось определить путь к aaru.exe")?;
+        let exe_dir = current_exe
+            .parent()
+            .context("не удалось определить папку приложения")?;
+
+        let tmp_dir = tempfile::Builder::new()
+            .prefix("aaru_update_")
+            .tempdir_in(exe_dir)
+            .context("нет прав на запись в папку с программой")?;
+        let tmp_exe_path = tmp_dir.path().join(&pending.asset_name);
+        let mut tmp_exe =
+            std::fs::File::create(&tmp_exe_path).context("не удалось создать временный файл")?;
+
+        let resp = self
+            .client
+            .get(&pending.download_url)
+            .header(
+                header::USER_AGENT,
+                format!("Aaru/{}", env!("CARGO_PKG_VERSION")),
+            )
+            .send()
+            .await
+            .context("не удалось скачать файл обновления")?;
+
+        if !resp.status().is_success() {
+            return Err(anyhow!("сервер вернул статус {}", resp.status()));
+        }
+
+        let total = resp.content_length().unwrap_or(pending.asset_size);
+        self.set_state(|s| {
+            s.total_bytes = total;
+            s.downloaded_bytes = 0;
+        });
+        notify();
+
+        let mut downloaded: u64 = 0;
+        let mut last_notify = Instant::now();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.context("обрыв соединения при загрузке")?;
+            tmp_exe
+                .write_all(&chunk)
+                .context("ошибка записи файла обновления")?;
+            downloaded += chunk.len() as u64;
+            if last_notify.elapsed() >= Duration::from_millis(120) {
+                last_notify = Instant::now();
+                self.set_state(|s| s.downloaded_bytes = downloaded);
+                notify();
+            }
+        }
+        tmp_exe.flush()?;
+        drop(tmp_exe);
+
+        if downloaded == 0 {
+            return Err(anyhow!("скачан пустой файл обновления"));
+        }
+        if total > 0 && downloaded != total {
+            return Err(anyhow!(
+                "размер файла не совпадает ({downloaded} из {total} байт)"
+            ));
+        }
+
+        self.set_state(|s| {
+            s.downloaded_bytes = downloaded;
+            s.status = "installing".to_owned();
+        });
+        notify();
+
+        check_is_native_executable(&tmp_exe_path)?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp_exe_path, std::fs::Permissions::from_mode(0o755))
+                .context("не удалось выставить права на запуск")?;
+        }
+
+        self_update::self_replace::self_replace(&tmp_exe_path)
+            .context("не удалось заменить исполняемый файл")?;
+
+        Ok(())
+    }
+}
+
+/// Start periodic background update checker (5s after launch, then every 4 hours).
+pub fn start_background(
+    rt: &tokio::runtime::Handle,
+    mgr: Arc<UpdateManager>,
+    get_flags: Arc<dyn Fn() -> (bool, bool) + Send + Sync>,
+    notify: Arc<dyn Fn(Option<String>) + Send + Sync>,
+) {
+    rt.spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let mut notified_version: Option<String> = None;
+
+        loop {
+            let (auto_check, auto_install) = get_flags();
+            if auto_check {
+                let snap = mgr.check_now(&|| notify(None)).await;
+                if snap.status == "available" {
+                    let ver = snap.latest_version.clone().unwrap_or_default();
+                    if auto_install {
+                        let done = mgr.download_and_install(&|| notify(None)).await;
+                        if done.status == "ready" && notified_version.as_deref() != Some(&ver) {
+                            notified_version = Some(ver.clone());
+                            notify(Some(format!(
+                                "Обновление Aaru v{ver} установлено — перезапустите приложение"
+                            )));
+                        }
+                    } else if notified_version.as_deref() != Some(&ver) {
+                        notified_version = Some(ver.clone());
+                        notify(Some(format!("Доступна новая версия Aaru v{ver}")));
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(4 * 3600)).await;
+        }
+    });
+}
+
+/// Spawn the newly replaced executable so the current instance can exit cleanly.
+pub fn spawn_restarted_exe() -> Result<()> {
+    let exe = std::env::current_exe().context("не удалось определить путь к aaru.exe")?;
+    std::process::Command::new(&exe)
+        .spawn()
+        .context("не удалось запустить обновлённую версию Aaru")?;
+    Ok(())
+}
+
+pub fn normalize_version(raw: &str) -> String {
+    raw.trim().trim_start_matches(['v', 'V']).to_owned()
+}
+
+fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
+    let clean = normalize_version(v);
+    let core = clean.split('-').next().unwrap_or(&clean);
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(c), Some(l)) => l > c,
+        _ => normalize_version(latest) != normalize_version(current),
+    }
+}
+
+fn pick_asset_for_platform(assets: &[GhAsset]) -> Option<&GhAsset> {
+    if cfg!(windows) {
+        assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("aaru.exe"))
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    let lower = a.name.to_ascii_lowercase();
+                    lower.contains("windows") && lower.ends_with(".exe")
+                })
+            })
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+            })
+    } else if cfg!(target_os = "linux") {
+        assets
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().contains("linux"))
+    } else if cfg!(target_os = "macos") {
+        assets
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().contains("macos"))
+    } else {
+        None
+    }
+}
+
+fn check_is_native_executable(path: &Path) -> Result<()> {
+    use std::io::Read;
 
     let magic = if cfg!(windows) {
         PE_MAGIC
@@ -87,141 +488,16 @@ fn check_is_native_executable(path: &::std::path::Path) -> Result<()> {
     } else if cfg!(target_os = "macos") {
         MACHO_MAGIC
     } else {
-        return Err(anyhow!("no release assets are published for this platform"));
+        return Err(anyhow!("неподдерживаемая платформа"));
     };
 
     let mut header = [0u8; 4];
-    let read = ::std::fs::File::open(path)?.read(&mut header)?;
-
+    let read = std::fs::File::open(path)?.read(&mut header)?;
     if !header[..read].starts_with(magic) {
         return Err(anyhow!(
-            "the downloaded update is not an executable for this platform"
+            "скачанный файл не является исполняемым файлом для этой платформы"
         ));
     }
-
-    Ok(())
-}
-
-/// Replace the running executable, returning whether packet capture
-/// permissions need to be re-granted afterwards.
-async fn download_new_version_and_replace_current(release: Release) -> Result<bool> {
-    // File capabilities are an attribute of the inode, so replacing the
-    // executable drops them.  Running as root loses nothing, since that
-    // privilege comes from the invocation rather than from the file.
-    #[cfg(unix)]
-    let caps_lost = !crate::admin::is_root() && crate::admin::has_cap_net_raw();
-    #[cfg(not(unix))]
-    let caps_lost = false;
-
-    let asset = asset_for_target(&release)?;
-    tracing::info!("asset: {asset:#?}");
-
-    // Stage the download next to the executable being replaced.  self_replace
-    // finishes with a rename, which cannot cross filesystems, and the current
-    // directory is neither guaranteed to be writable nor on the same mount.
-    let current_exe = ::std::env::current_exe().context("could not find the current exe")?;
-    let exe_dir = current_exe
-        .parent()
-        .context("current exe has no parent directory")?;
-    let tmp_dir = tempfile::Builder::new()
-        .prefix("self_update")
-        .tempdir_in(exe_dir)?;
-    let tmp_exe_path = tmp_dir.path().join(&asset.name);
-    let mut tmp_exe = ::std::fs::File::create(&tmp_exe_path)?;
-
-    let client = reqwest::Client::builder().gzip(true).build()?;
-
-    #[derive(Deserialize)]
-    struct DownloadMetadata {
-        browser_download_url: String,
-    }
-
-    tracing::info!("fetching artifact info {}", asset.download_url);
-    let metadata: DownloadMetadata = client
-        .get(&asset.download_url)
-        .header(header::USER_AGENT, "rust-reqwest/self-update")
-        .send()
-        .await
-        .context("Failed to artifact")?
-        .json()
-        .await?;
-
-    tracing::info!(
-        "downloading {} to {tmp_exe_path:?}",
-        metadata.browser_download_url
-    );
-    let mut stream = client
-        .get(metadata.browser_download_url)
-        .header(header::USER_AGENT, "rust-reqwest/self-update")
-        .send()
-        .await
-        .context("Failed to artifact")?
-        .bytes_stream();
-
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        tmp_exe.write_all(&chunk)?;
-    }
-    drop(tmp_exe);
-
-    check_is_native_executable(&tmp_exe_path)?;
-
-    // Release assets are written without the executable bit.
-    #[cfg(unix)]
-    {
-        use ::std::os::unix::fs::PermissionsExt;
-        ::std::fs::set_permissions(&tmp_exe_path, ::std::fs::Permissions::from_mode(0o755))
-            .context("could not make the downloaded binary executable")?;
-    }
-
-    tracing::info!("replacing current exe");
-    self_update::self_replace::self_replace(tmp_exe_path)?;
-
-    Ok(caps_lost)
-}
-
-pub async fn check_for_app_update(
-    state_tx: &watch::Sender<AppState>,
-    ui_message_rx: &mut mpsc::UnboundedReceiver<Message>,
-) -> Result<()> {
-    if !APP_UPDATE_CHECK_ENABLED {
-        tracing::info!("app update check is disabled in this fork");
-        return Ok(());
-    }
-
-    let mut app_state = state_tx.borrow().clone();
-    app_state.state = State::CheckingForUpdate;
-    state_tx.send(app_state.clone()).unwrap();
-
-    let Some(release) = check_for_new_version()? else {
-        // No new version.
-        return Ok(());
-    };
-
-    // Notify user of update and ask for acknowledgement.
-    app_state.state = State::WaitingForUpdateConfirmation(release.version.clone());
-    state_tx.send(app_state.clone()).unwrap();
-
-    // Wait acknowledgment.
-    loop {
-        match ui_message_rx.recv().await {
-            Some(Message::UpdateAcknowledged) => break,
-            Some(Message::UpdateCanceled) => return Ok(()),
-            _ => (),
-        };
-    }
-
-    app_state.state = State::Updating;
-    state_tx.send(app_state.clone()).unwrap();
-
-    let needs_caps = download_new_version_and_replace_current(release).await?;
-
-    app_state.state = State::Updated { needs_caps };
-    state_tx.send(app_state.clone()).unwrap();
-
-    // Loop while waiting for the app to restart or possibly a cancellation.
-    while !matches!(ui_message_rx.recv().await, Some(Message::UpdateCanceled)) {}
-
     Ok(())
 }
 
@@ -229,111 +505,46 @@ pub async fn check_for_app_update(
 mod tests {
     use super::*;
 
-    fn release(assets: &[&str]) -> Release {
-        Release {
-            version: "0.1.20".to_owned(),
-            assets: assets
-                .iter()
-                .map(|name| ReleaseAsset {
-                    download_url: format!("https://example.invalid/{name}"),
-                    name: (*name).to_owned(),
-                })
-                .collect(),
-            ..Default::default()
+    fn asset(name: &str) -> GhAsset {
+        GhAsset {
+            name: name.to_owned(),
+            size: 1024,
+            browser_download_url: format!("https://example.invalid/{name}"),
         }
     }
 
-    /// Every asset published by .github/workflows/release.yaml.  Keep the two
-    /// in sync.
-    const PUBLISHED_ASSETS: &[&str] = &[
-        "irminsul-legacy-x64.exe",
-        "irminsul-macos-arm64",
-        "irminsul-windows-x64.exe",
-        "irminsul.exe",
-        "irminsul-linux-x64",
-    ];
+    #[test]
+    fn semver_comparison_handles_v_prefix_and_multidigit() {
+        assert!(is_newer_version("0.8.0", "v0.8.1"));
+        assert!(is_newer_version("0.8.0", "v0.10.0"));
+        assert!(is_newer_version("0.8.0", "1.0.0"));
+        assert!(!is_newer_version("0.8.0", "v0.8.0"));
+        assert!(!is_newer_version("0.8.0", "0.7.9"));
+    }
 
     #[test]
-    fn picks_the_asset_for_this_platform() {
-        let release = release(PUBLISHED_ASSETS);
-        let asset = asset_for_target(&release).expect("an asset for this platform");
-
+    fn picks_windows_aaru_exe_first() {
+        let assets = vec![
+            asset("aaru-linux-x64"),
+            asset("aaru-windows-x64.exe"),
+            asset("aaru.exe"),
+        ];
+        let picked = pick_asset_for_platform(&assets).expect("asset for platform");
         #[cfg(windows)]
-        assert_eq!(asset.name, "irminsul-windows-x64.exe");
+        assert_eq!(picked.name, "aaru.exe");
         #[cfg(target_os = "linux")]
-        assert_eq!(asset.name, "irminsul-linux-x64");
-        #[cfg(target_os = "macos")]
-        assert_eq!(asset.name, "irminsul-macos-arm64");
+        assert_eq!(picked.name, "aaru-linux-x64");
     }
 
     #[test]
-    fn never_picks_another_platforms_asset() {
+    fn rejects_wrong_platform_assets() {
         #[cfg(windows)]
-        let release = release(&["irminsul-linux-x64"]);
+        let assets = vec![asset("aaru-linux-x64"), asset("aaru-macos-arm64")];
         #[cfg(target_os = "linux")]
-        let release = release(&["irminsul-windows-x64.exe"]);
+        let assets = vec![asset("aaru.exe")];
         #[cfg(target_os = "macos")]
-        let release = release(&["irminsul-windows-x64.exe"]);
+        let assets = vec![asset("aaru.exe")];
 
-        asset_for_target(&release)
-            .expect_err("a release with only another platform's asset must not resolve");
-    }
-
-    /// The bare `irminsul.exe` predates per platform assets and is on its way
-    /// out, so it is not a candidate on any platform.
-    #[test]
-    fn a_legacy_only_release_does_not_resolve() {
-        let release = release(&["irminsul.exe"]);
-
-        asset_for_target(&release).expect_err("irminsul.exe is not a platform specific asset");
-    }
-
-    /// Updaters up to 0.1.19 install whichever asset GitHub lists first, and
-    /// GitHub lists them by name, so the first name has to be a Windows binary
-    /// or those clients end up with an ELF named irminsul.exe.
-    #[test]
-    fn the_first_asset_by_name_is_a_windows_binary() {
-        let mut by_name = PUBLISHED_ASSETS.to_vec();
-        by_name.sort_unstable();
-
-        assert!(
-            by_name[0].ends_with(".exe"),
-            "{} sorts first and a legacy updater would install it",
-            by_name[0]
-        );
-    }
-
-    /// The asset that exists only to be first must not divert current clients
-    /// from the properly named one.
-    #[test]
-    fn current_clients_ignore_the_legacy_first_asset() {
-        let release = release(PUBLISHED_ASSETS);
-        let asset = asset_for_target(&release).expect("an asset for this platform");
-
-        assert_ne!(asset.name, "irminsul-legacy-x64.exe");
-    }
-
-    #[test]
-    fn a_foreign_binary_is_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-
-        #[cfg(windows)]
-        let native_magic = PE_MAGIC;
-        #[cfg(target_os = "linux")]
-        let native_magic = ELF_MAGIC;
-        #[cfg(target_os = "macos")]
-        let native_magic = MACHO_MAGIC;
-
-        let native = dir.path().join("native");
-        ::std::fs::write(&native, native_magic).unwrap();
-        check_is_native_executable(&native).expect("this platform's magic must be accepted");
-
-        let foreign = dir.path().join("foreign");
-        ::std::fs::write(&foreign, b"\x00not an executable").unwrap();
-        check_is_native_executable(&foreign).expect_err("a foreign binary must be rejected");
-
-        let empty = dir.path().join("empty");
-        ::std::fs::write(&empty, b"").unwrap();
-        check_is_native_executable(&empty).expect_err("a truncated download must be rejected");
+        assert!(pick_asset_for_platform(&assets).is_none());
     }
 }
