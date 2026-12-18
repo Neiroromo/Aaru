@@ -81,6 +81,12 @@ async fn main() -> io::Result<()> {
         fetch_achievement_goals(&goals_path).await;
     }
 
+    // Ensure icon changes always trigger resource recompilation on Windows.
+    println!("cargo::rerun-if-changed=assets/icon.ico");
+    println!("cargo::rerun-if-changed=assets/icon-256.png");
+    let _ = std::fs::remove_file(Path::new(&out_dir).join("resource.res"));
+    let _ = std::fs::remove_file(Path::new(&out_dir).join("resource.rc"));
+
     // Tauri build embeds the Windows icon/manifest and validates tauri.conf.json.
     tauri_build::build();
 

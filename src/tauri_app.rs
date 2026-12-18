@@ -5568,8 +5568,11 @@ pub fn run(
                 }
             }
 
-            // 1. System Tray Icon & Menu (only Открыть Aaru and Закрыть Aaru; LMB does nothing)
+            // 1. Window & System Tray Icon & Menu (only Открыть Aaru and Закрыть Aaru; LMB does nothing)
             if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../assets/icon-256.png")) {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.set_icon(icon.clone());
+                }
                 let open_i = tauri::menu::MenuItem::with_id(app, "open", "Открыть Aaru", true, None::<&str>)?;
                 let quit_i = tauri::menu::MenuItem::with_id(app, "quit", "Закрыть Aaru", true, None::<&str>)?;
                 let menu = tauri::menu::Menu::with_items(app, &[&open_i, &quit_i])?;
