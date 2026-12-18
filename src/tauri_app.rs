@@ -49,6 +49,7 @@ pub struct TauriSettings {
     pub show_range: bool,
     pub radar_metres: u32,
     pub nearby_metres: f32,
+    pub auto_checkin: bool,
     pub overlay_hotkey: String,
     pub hoyoplay_dir: String,
     pub tracing_level: TracingLevel,
@@ -72,6 +73,7 @@ impl Default for TauriSettings {
             show_range: true,
             radar_metres: crate::chest_watch::NEAR_METRES as u32,
             nearby_metres: 80.0,
+            auto_checkin: true,
             overlay_hotkey: "CapsLock".to_owned(),
             hoyoplay_dir: String::new(),
             tracing_level: TracingLevel::Default,
@@ -373,6 +375,7 @@ struct HubSnapshot {
     capture_error: Option<String>,
     capture_progress: CaptureProgressDto,
     saved_key: bool,
+    saved_key_uid: Option<u32>,
     active_profile: Option<ActiveProfileDto>,
     profiles: Vec<ProfileDto>,
     language: String,
@@ -393,6 +396,14 @@ struct HubSnapshot {
     active_events: Vec<HubEventDto>,
     game_running: bool,
     launch_status: String,
+    resin_condensed: u32,
+    resin_fragile: u32,
+    resin_transient: u32,
+    hoyolab: crate::hoyolab::HoYoSnapshot,
+    auto_checkin: bool,
+    onslaught_next_start: Option<i64>,
+    abyss_end_fallback: Option<i64>,
+    theater_end_fallback: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -409,16 +420,20 @@ struct CaptureProgressDto {
 struct ActiveProfileDto {
     uid: u32,
     nickname: Option<String>,
+    region: String,
 }
 
 #[derive(Serialize)]
 struct ProfileDto {
     uid: u32,
     nickname: Option<String>,
+    region: String,
     items: usize,
     characters: usize,
     achievements: usize,
     updated_at: Option<String>,
+    hoyolab_linked: bool,
+    hoyolab_status: String,
 }
 
 #[derive(Serialize)]
@@ -433,7 +448,11 @@ struct HubEventDto {
     id: u64,
     title: String,
     kind: String,
+    start: i64,
+    end: i64,
     days_left: i64,
+    banner: String,
+    description: String,
 }
 
 #[derive(Serialize)]
@@ -1278,17 +1297,60 @@ fn get_hub_snapshot(backend: tauri::State<'_, Arc<Backend>>) -> HubSnapshot {
     });
 
     let now_ts = chrono::Utc::now().timestamp();
-    let active_events: Vec<HubEventDto> = events::all(now_ts)
-        .into_iter()
-        .filter(|e| e.start <= now_ts && e.end >= now_ts)
-        .take(5)
+    let all_ev = events::all(now_ts);
+    let mut active_events: Vec<HubEventDto> = all_ev
+        .iter()
+        .filter(|e| {
+            if e.start > now_ts || e.end <= now_ts || e.kind == events::Kind::Astral {
+                return false;
+            }
+            if (e.end - e.start) > 65 * 86400 {
+                return false;
+            }
+            let t = e.title(russian).to_lowercase();
+            let noisy = [
+                "наборы помощи приключенцам",
+                "booster bundle",
+                "описание задания мира",
+                "world quest overview",
+                "священный призыв семерых",
+                "genius invokation tcg",
+                "репертуар мириад мелодий",
+                "repertoire of myriad melodies",
+            ];
+            !noisy.iter().any(|kw| t.contains(kw))
+        })
         .map(|e| HubEventDto {
             id: e.id,
             title: e.title(russian).to_owned(),
             kind: format!("{:?}", e.kind),
+            start: e.start,
+            end: e.end,
             days_left: ((e.end - now_ts) / 86400).max(0),
+            banner: e.banner.clone(),
+            description: e.text(russian).to_owned(),
         })
         .collect();
+    // Sort active events from shortest remaining / shortest duration to longest.
+    active_events.sort_by_key(|e| (e.end - e.start, e.end - now_ts));
+    active_events.truncate(5);
+    let abyss_end_fallback = all_ev
+        .iter()
+        .find(|e| e.kind == events::Kind::Abyss && e.start <= now_ts && e.end > now_ts)
+        .map(|e| e.end);
+    let theater_end_fallback = all_ev
+        .iter()
+        .find(|e| e.kind == events::Kind::Theater && e.start <= now_ts && e.end > now_ts)
+        .map(|e| e.end);
+    let onslaught_next_start = all_ev
+        .iter()
+        .filter(|e| {
+            let t = e.title(false).to_lowercase();
+            let tru = e.title(true).to_lowercase();
+            (t.contains("stygian onslaught") || tru.contains("мрачное нашествие")) && e.start > now_ts
+        })
+        .map(|e| e.start)
+        .min();
 
     let mut recent_changes = Vec::new();
     for batch in state.changes.iter().rev().take(6) {
@@ -1345,12 +1407,30 @@ fn get_hub_snapshot(backend: tauri::State<'_, Arc<Backend>>) -> HubSnapshot {
         .map(|p: ProfileSummary| ProfileDto {
             uid: p.uid,
             nickname: p.nickname,
+            region: crate::hoyolab::region_label_for_uid(p.uid).to_owned(),
             items: p.items,
             characters: p.characters,
             achievements: p.achievements,
             updated_at: p.updated_at,
+            hoyolab_linked: crate::hoyolab::has_auth(p.uid),
+            hoyolab_status: crate::hoyolab::status_for_uid(p.uid),
         })
         .collect();
+
+    let owned_mats = owned_map(&state.roster);
+    // Exact Genshin Impact material IDs:
+    // 220007 = Condensed Resin, 107009 = Fragile Resin, 107012 = Transient Resin
+    let resin_condensed = owned_mats.get(&220007).copied().unwrap_or(0);
+    let resin_fragile = owned_mats.get(&107009).copied().unwrap_or(0);
+    let resin_transient = owned_mats.get(&107012).copied().unwrap_or(0);
+    let hoyolab = state
+        .profile
+        .as_ref()
+        .map(|p| crate::hoyolab::cached_snapshot(p.uid))
+        .unwrap_or_else(|| crate::hoyolab::HoYoSnapshot {
+            status: "not_linked".to_owned(),
+            ..Default::default()
+        });
 
     let launch_status = match backend.launch_status.lock().map(|s| s.clone()).unwrap_or_default() {
         game_launch::Status::Idle => String::new(),
@@ -1358,6 +1438,17 @@ fn get_hub_snapshot(backend: tauri::State<'_, Arc<Backend>>) -> HubSnapshot {
         game_launch::Status::Done(s) => s,
         game_launch::Status::Failed(s) => s,
     };
+
+        let saved_key_exists = crate::storage_dir(APP_ID)
+            .map(|d| d.join("session_key.bin").is_file())
+            .unwrap_or(false);
+        let saved_key_uid = state.capture_progress.key_uid.or_else(|| {
+            if saved_key_exists {
+                crate::monitor::load_session_key_uid()
+            } else {
+                None
+            }
+        });
 
     HubSnapshot {
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -1377,12 +1468,12 @@ fn get_hub_snapshot(backend: tauri::State<'_, Arc<Backend>>) -> HubSnapshot {
             achievements: state.capture_progress.achievements,
             failed: state.capture_progress.failed,
         },
-        saved_key: crate::storage_dir(APP_ID)
-            .map(|d| d.join("session_key.bin").is_file())
-            .unwrap_or(false),
+        saved_key: saved_key_exists,
+        saved_key_uid,
         active_profile: state.profile.map(|p| ActiveProfileDto {
             uid: p.uid,
             nickname: p.nickname,
+            region: crate::hoyolab::region_label_for_uid(p.uid).to_owned(),
         }),
         profiles,
         language: if russian { "ru" } else { "en" }.to_owned(),
@@ -1404,6 +1495,14 @@ fn get_hub_snapshot(backend: tauri::State<'_, Arc<Backend>>) -> HubSnapshot {
         active_events,
         game_running: game_launch::game_running(),
         launch_status,
+        resin_condensed,
+        resin_fragile,
+        resin_transient,
+        hoyolab,
+        auto_checkin: settings.auto_checkin,
+        onslaught_next_start,
+        abyss_end_fallback,
+        theater_end_fallback,
     }
 }
 
@@ -3267,6 +3366,286 @@ async fn export_good_json(
     Ok(json)
 }
 
+#[derive(Serialize)]
+struct ActiveBannerDto {
+    id: u64,
+    title: String,
+    banner: String,
+    start: i64,
+    end: i64,
+}
+
+#[derive(Serialize)]
+struct WishesPayload {
+    uid: Option<u32>,
+    wish_url_ready: bool,
+    total_pulls: u32,
+    active_banners: Vec<ActiveBannerDto>,
+    banners: Vec<crate::wish_store::BannerStatsDto>,
+}
+
+#[tauri::command]
+fn get_wishes_data(backend: tauri::State<'_, Arc<Backend>>) -> WishesPayload {
+    let russian = is_russian(&backend);
+    let uid = backend
+        .state_rx
+        .borrow()
+        .profile
+        .as_ref()
+        .map(|p| p.uid)
+        .or_else(|| backend.settings.lock().ok().and_then(|s| s.active_profile));
+    let wish_url_ready = backend.wish_rx.borrow().is_some();
+
+    let now_ts = chrono::Utc::now().timestamp();
+    let active_banners: Vec<ActiveBannerDto> = events::all(now_ts)
+        .into_iter()
+        .filter(|e| e.kind == events::Kind::Banner && e.start <= now_ts && e.end > now_ts)
+        .map(|e| ActiveBannerDto {
+            id: e.id,
+            title: e.title(russian).to_owned(),
+            banner: e.banner.clone(),
+            start: e.start,
+            end: e.end,
+        })
+        .collect();
+
+    let arch = uid.map(crate::wish_store::load_archive).unwrap_or_default();
+    let udata = upgrade_store::data();
+    let live = live_data::current();
+
+    // Build fast normalized-name -> (id, localized_name, icon) lookup for StarDB/UIGF & Paimon.moe records.
+    let mut name_map: HashMap<String, (u32, String, String)> = HashMap::new();
+    let norm = crate::wish_store::normalize_item_key;
+    for (&id, a) in &udata.avatars {
+        let loc = a.name.get(russian).to_owned();
+        if !a.name.en.is_empty() {
+            name_map.entry(norm(&a.name.en)).or_insert((id, loc.clone(), a.icon.clone()));
+        }
+        if !a.name.ru.is_empty() {
+            name_map.entry(norm(&a.name.ru)).or_insert((id, loc, a.icon.clone()));
+        }
+    }
+    for (&id, w) in &udata.weapons {
+        let loc = w.name.get(russian).to_owned();
+        if !w.name.en.is_empty() {
+            name_map.entry(norm(&w.name.en)).or_insert((id, loc.clone(), w.icon.clone()));
+        }
+        if !w.name.ru.is_empty() {
+            name_map.entry(norm(&w.name.ru)).or_insert((id, loc, w.icon.clone()));
+        }
+    }
+    for c in &live.characters {
+        let loc = c.name.get(russian).to_owned();
+        if !c.name.en.is_empty() {
+            name_map.entry(norm(&c.name.en)).or_insert((c.id, loc.clone(), c.icon.clone()));
+        }
+        if !c.name.ru.is_empty() {
+            name_map.entry(norm(&c.name.ru)).or_insert((c.id, loc, c.icon.clone()));
+        }
+    }
+    for w in &live.weapons {
+        let loc = w.name.get(russian).to_owned();
+        if !w.name.en.is_empty() {
+            name_map.entry(norm(&w.name.en)).or_insert((w.id, loc.clone(), w.icon.clone()));
+        }
+        if !w.name.ru.is_empty() {
+            name_map.entry(norm(&w.name.ru)).or_insert((w.id, loc, w.icon.clone()));
+        }
+    }
+
+    let resolve_item = |item_id: u32, raw_name: &str| -> (u32, String, String) {
+        if item_id > 0 {
+            if let Some(a) = udata.avatars.get(&item_id) {
+                return (item_id, a.name.get(russian).to_owned(), a.icon.clone());
+            }
+            if let Some(w) = udata.weapons.get(&item_id) {
+                return (item_id, w.name.get(russian).to_owned(), w.icon.clone());
+            }
+            if let Some(c) = live.character(item_id) {
+                return (item_id, c.name.get(russian).to_owned(), c.icon.clone());
+            }
+            if let Some(w) = live.weapons.iter().find(|w| w.id == item_id) {
+                return (item_id, w.name.get(russian).to_owned(), w.icon.clone());
+            }
+        }
+        if let Some(hit) = name_map.get(&norm(raw_name)) {
+            return hit.clone();
+        }
+        (item_id, raw_name.to_owned(), String::new())
+    };
+
+    let bucket_specs = [
+        ("301", if russian { "Ивентовый персонаж" } else { "Character Event" }),
+        ("302", if russian { "Оружейный баннер" } else { "Weapon Event" }),
+        ("200", if russian { "Стандартный баннер" } else { "Standard" }),
+        ("500", if russian { "Молитва хроник" } else { "Chronicled Wish" }),
+    ];
+
+    let mut banners = Vec::new();
+    for (bk, title) in bucket_specs {
+        let recs: Vec<&crate::wish_store::WishRecord> = arch
+            .list
+            .iter()
+            .filter(|r| r.bucket() == bk)
+            .collect();
+        banners.push(crate::wish_store::build_banner_stats(
+            bk,
+            title,
+            &recs,
+            &resolve_item,
+        ));
+    }
+
+    WishesPayload {
+        uid,
+        wish_url_ready,
+        total_pulls: arch.list.len() as u32,
+        active_banners,
+        banners,
+    }
+}
+
+#[tauri::command]
+async fn fetch_wishes_from_game(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Arc<Backend>>,
+) -> Result<usize, String> {
+    let url = backend
+        .wish_rx
+        .borrow()
+        .clone()
+        .ok_or_else(|| "URL молитв не найден — откройте «Историю молитв» в игре".to_owned())?;
+    let active_uid = backend
+        .state_rx
+        .borrow()
+        .profile
+        .as_ref()
+        .map(|p| p.uid)
+        .or_else(|| backend.settings.lock().ok().and_then(|s| s.active_profile));
+
+    let existing_ids: HashSet<String> = active_uid
+        .map(|u| {
+            crate::wish_store::load_archive(u)
+                .list
+                .into_iter()
+                .map(|r| r.id)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let app_p = app.clone();
+    let (detected_uid, incoming) = crate::wish_store::fetch_from_url(&url, &existing_ids, move |banner, cnt| {
+        let _ = app_p.emit("aaru://wish-progress", (banner.to_owned(), cnt));
+    })
+    .await?;
+
+    let target_uid = detected_uid
+        .or(active_uid)
+        .ok_or_else(|| "Не удалось определить UID аккаунта".to_owned())?;
+    let mut arch = crate::wish_store::load_archive(target_uid);
+    let added = crate::wish_store::merge_records(&mut arch, incoming);
+    crate::wish_store::save_archive(&arch)?;
+    let _ = app.emit("aaru://updated", ());
+    Ok(added)
+}
+
+#[tauri::command]
+fn import_wishes_file(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Arc<Backend>>,
+) -> Result<usize, String> {
+    let uid = backend
+        .state_rx
+        .borrow()
+        .profile
+        .as_ref()
+        .map(|p| p.uid)
+        .or_else(|| backend.settings.lock().ok().and_then(|s| s.active_profile))
+        .ok_or_else(|| "Сначала выберите игровой аккаунт (UID)".to_owned())?;
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("UIGF / Wish JSON", &["json"])
+        .pick_file()
+    else {
+        return Ok(0);
+    };
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("Ошибка чтения файла: {e}"))?;
+    let udata = upgrade_store::data();
+    let live = live_data::current();
+    let norm = crate::wish_store::normalize_item_key;
+    let mut item_lookup: HashMap<String, (u32, u8, String)> = HashMap::new();
+    for (&id, a) in &udata.avatars {
+        let canon = if !a.name.en.is_empty() { a.name.en.clone() } else { a.name.ru.clone() };
+        if !a.name.en.is_empty() {
+            item_lookup.entry(norm(&a.name.en)).or_insert((id, a.rarity as u8, canon.clone()));
+        }
+        if !a.name.ru.is_empty() {
+            item_lookup.entry(norm(&a.name.ru)).or_insert((id, a.rarity as u8, canon));
+        }
+    }
+    for (&id, w) in &udata.weapons {
+        let canon = if !w.name.en.is_empty() { w.name.en.clone() } else { w.name.ru.clone() };
+        if !w.name.en.is_empty() {
+            item_lookup.entry(norm(&w.name.en)).or_insert((id, w.rarity as u8, canon.clone()));
+        }
+        if !w.name.ru.is_empty() {
+            item_lookup.entry(norm(&w.name.ru)).or_insert((id, w.rarity as u8, canon));
+        }
+    }
+    for c in &live.characters {
+        let canon = if !c.name.en.is_empty() { c.name.en.clone() } else { c.name.ru.clone() };
+        if !c.name.en.is_empty() {
+            item_lookup.entry(norm(&c.name.en)).or_insert((c.id, c.rarity as u8, canon.clone()));
+        }
+        if !c.name.ru.is_empty() {
+            item_lookup.entry(norm(&c.name.ru)).or_insert((c.id, c.rarity as u8, canon));
+        }
+    }
+    for w in &live.weapons {
+        let canon = if !w.name.en.is_empty() { w.name.en.clone() } else { w.name.ru.clone() };
+        if !w.name.en.is_empty() {
+            item_lookup.entry(norm(&w.name.en)).or_insert((w.id, w.rarity as u8, canon.clone()));
+        }
+        if !w.name.ru.is_empty() {
+            item_lookup.entry(norm(&w.name.ru)).or_insert((w.id, w.rarity as u8, canon));
+        }
+    }
+    let incoming = crate::wish_store::parse_import_json(&raw, uid, &|slug| {
+        item_lookup.get(&norm(slug)).cloned()
+    })?;
+    let mut arch = crate::wish_store::load_archive(uid);
+    let added = crate::wish_store::merge_records(&mut arch, incoming);
+    crate::wish_store::save_archive(&arch)?;
+    let _ = app.emit("aaru://updated", ());
+    Ok(added)
+}
+
+#[tauri::command]
+fn export_wishes_file(backend: tauri::State<'_, Arc<Backend>>) -> Result<String, String> {
+    let uid = backend
+        .state_rx
+        .borrow()
+        .profile
+        .as_ref()
+        .map(|p| p.uid)
+        .or_else(|| backend.settings.lock().ok().and_then(|s| s.active_profile))
+        .ok_or_else(|| "Сначала выберите игровой аккаунт (UID)".to_owned())?;
+    let arch = crate::wish_store::load_archive(uid);
+    if arch.list.is_empty() {
+        return Err("История молитв пуста".to_owned());
+    }
+    let default_name = format!("aaru_wishes_{uid}_{}.json", Local::now().format("%Y-%m-%d"));
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("UIGF JSON", &["json"])
+        .set_file_name(&default_name)
+        .save_file()
+    else {
+        return Ok(String::new());
+    };
+    let json = crate::wish_store::export_uigf_v4(&arch)?;
+    std::fs::write(&path, json).map_err(|e| format!("Ошибка записи файла: {e}"))?;
+    Ok(path.display().to_string())
+}
+
 #[tauri::command]
 fn get_wish_url(backend: tauri::State<'_, Arc<Backend>>) -> Option<String> {
     backend.wish_rx.borrow().clone()
@@ -3312,6 +3691,14 @@ fn set_sidebar_collapsed(backend: tauri::State<'_, Arc<Backend>>, collapsed: boo
     let mut s = backend.settings.lock().unwrap();
     s.sidebar_collapsed = collapsed;
     save_settings_disk(&s);
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("Invalid URL".to_owned());
+    }
+    open::that(url).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3812,6 +4199,218 @@ fn autostart_status() -> bool {
     autostart::is_enabled()
 }
 
+// ---------------------------------------------------------------------------
+// HoYoLAB Auth & Real-Time Notes Commands
+
+#[tauri::command]
+async fn open_hoyolab_login(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Arc<Backend>>,
+    uid: Option<u32>,
+    open_checkin: Option<bool>,
+) -> Result<(), String> {
+    let target_uid = uid
+        .or_else(|| backend.state_rx.borrow().profile.as_ref().map(|p| p.uid))
+        .or_else(|| backend.settings.lock().ok().and_then(|s| s.active_profile))
+        .ok_or_else(|| "Сначала выберите игровой аккаунт (UID)".to_owned())?;
+    let keep_open = open_checkin.unwrap_or(false);
+    let russian = is_russian(&backend);
+    let lang = if russian { "ru-ru" } else { "en-us" };
+    let login_url_str = if keep_open {
+        format!(
+            "https://act.hoyolab.com/ys/event/signin-sea-v3/index.html?act_id=e202102251931481&lang={lang}"
+        )
+    } else {
+        "https://www.hoyolab.com/home".to_owned()
+    };
+    let url: tauri::Url = login_url_str.parse().map_err(|e| format!("{e}"))?;
+
+    if let Some(existing) = app.get_webview_window("hoyolab-login") {
+        let _ = existing.navigate(url);
+        let _ = existing.show();
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        "hoyolab-login",
+        tauri::WebviewUrl::External(url),
+    )
+    .title(if keep_open {
+        "HoYoLAB · Ежедневные отметки"
+    } else {
+        "Вход в HoYoLAB"
+    })
+    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+    .background_color(tauri::window::Color(15, 16, 22, 255))
+    .inner_size(1020.0, 760.0)
+    .center()
+    .resizable(true);
+    if let Some(dir) = crate::storage_dir(APP_ID).map(|d| d.join("hoyolab_webview")) {
+        builder = builder.data_directory(dir);
+    }
+    let win = builder
+        .build()
+        .map_err(|e| format!("Не удалось открыть окно входа: {e}"))?;
+
+    let expected_nick = profiles::list()
+        .into_iter()
+        .find(|p| p.uid == target_uid)
+        .and_then(|p| p.nickname)
+        .or_else(|| {
+            backend
+                .state_rx
+                .borrow()
+                .profile
+                .as_ref()
+                .filter(|p| p.uid == target_uid)
+                .and_then(|p| p.nickname.clone())
+        });
+    let app_h = app.clone();
+    let rt = backend.rt.clone();
+    rt.spawn(async move {
+        let primary_url: tauri::Url = "https://www.hoyolab.com/".parse().unwrap();
+        let mut last_rejected_token = String::new();
+        // Give WebView2 time to render the page before polling cookies so the UI thread stays responsive.
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+            let Some(w) = app_h.get_webview_window("hoyolab-login") else {
+                if crate::hoyolab::has_auth(target_uid) {
+                    let _ = crate::hoyolab::refresh_uid(target_uid, russian).await;
+                    let _ = app_h.emit("aaru://updated", ());
+                }
+                break;
+            };
+            let mut auth = crate::hoyolab::HoYoAuth::default();
+            if let Ok(cookies) = w.cookies_for_url(primary_url.clone()) {
+                for c in cookies {
+                    match c.name() {
+                        "ltuid_v2" | "ltuid" | "account_id_v2" if auth.ltuid_v2.is_empty() => {
+                            auth.ltuid_v2 = c.value().to_owned();
+                        }
+                        "ltoken_v2" | "ltoken" if auth.ltoken_v2.is_empty() => {
+                            auth.ltoken_v2 = c.value().to_owned();
+                        }
+                        "ltmid_v2" | "account_mid_v2" if auth.ltmid_v2.is_empty() => {
+                            auth.ltmid_v2 = c.value().to_owned();
+                        }
+                        "cookie_token_v2" | "cookie_token" if auth.cookie_token_v2.is_empty() => {
+                            auth.cookie_token_v2 = c.value().to_owned();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !auth.ltuid_v2.is_empty() && !auth.ltoken_v2.is_empty() {
+                if auth.ltoken_v2 == last_rejected_token {
+                    continue;
+                }
+                match crate::hoyolab::verify_binding(&auth, target_uid, expected_nick.as_deref()).await {
+                    Ok(_) => {
+                        crate::hoyolab::set_auth(target_uid, auth);
+                        let _ = crate::hoyolab::refresh_uid(target_uid, russian).await;
+                        let _ = app_h.emit("aaru://updated", ());
+                        let _ = app_h.emit("aaru://toast", ("Вход в HoYoLAB подтверждён!", "ok"));
+                        if !keep_open {
+                            let _ = w.close();
+                            break;
+                        }
+                    }
+                    Err(msg) => {
+                        last_rejected_token = auth.ltoken_v2.clone();
+                        let _ = app_h.emit("aaru://toast", (msg, "bad"));
+                    }
+                }
+            }
+        }
+    });
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+async fn save_hoyolab_cookies(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Arc<Backend>>,
+    uid: u32,
+    raw_cookie: String,
+) -> Result<crate::hoyolab::HoYoSnapshot, String> {
+    let auth = crate::hoyolab::HoYoAuth::from_raw_cookie(&raw_cookie);
+    if !auth.is_valid() {
+        return Err("Не найдены ltuid_v2 и ltoken_v2 в строке cookie".to_owned());
+    }
+    let expected_nick = profiles::list()
+        .into_iter()
+        .find(|p| p.uid == uid)
+        .and_then(|p| p.nickname);
+    crate::hoyolab::verify_binding(&auth, uid, expected_nick.as_deref()).await?;
+    let russian = is_russian(&backend);
+    crate::hoyolab::set_auth(uid, auth);
+    let snap = crate::hoyolab::refresh_uid(uid, russian).await;
+    let _ = app.emit("aaru://updated", ());
+    Ok(snap)
+}
+
+#[tauri::command]
+fn set_auto_checkin(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Arc<Backend>>,
+    enabled: bool,
+) {
+    if let Ok(mut s) = backend.settings.lock() {
+        s.auto_checkin = enabled;
+        save_settings_disk(&s);
+    }
+    let _ = app.emit("aaru://updated", ());
+}
+
+#[tauri::command]
+fn logout_hoyolab(app: tauri::AppHandle, uid: u32) {
+    crate::hoyolab::remove_auth(uid);
+    let _ = app.emit("aaru://updated", ());
+}
+
+#[tauri::command]
+async fn refresh_hoyolab(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Arc<Backend>>,
+    uid: Option<u32>,
+) -> Result<crate::hoyolab::HoYoSnapshot, String> {
+    let target_uid = uid
+        .or_else(|| backend.state_rx.borrow().profile.as_ref().map(|p| p.uid))
+        .or_else(|| backend.settings.lock().ok().and_then(|s| s.active_profile));
+    let Some(u) = target_uid else {
+        return Ok(crate::hoyolab::HoYoSnapshot {
+            status: "not_linked".to_owned(),
+            ..Default::default()
+        });
+    };
+    let russian = is_russian(&backend);
+    let snap = crate::hoyolab::refresh_uid(u, russian).await;
+    let _ = app.emit("aaru://updated", ());
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn hoyolab_checkin(
+    app: tauri::AppHandle,
+    backend: tauri::State<'_, Arc<Backend>>,
+    uid: Option<u32>,
+) -> Result<String, String> {
+    let target_uid = uid
+        .or_else(|| backend.state_rx.borrow().profile.as_ref().map(|p| p.uid))
+        .or_else(|| backend.settings.lock().ok().and_then(|s| s.active_profile))
+        .ok_or_else(|| "Не выбран игровой аккаунт".to_owned())?;
+    let russian = is_russian(&backend);
+    let res = crate::hoyolab::perform_checkin(target_uid, russian).await?;
+    let _ = app.emit("aaru://updated", ());
+    Ok(res)
+}
+
 #[tauri::command]
 fn set_autostart(enabled: bool) -> Result<(), String> {
     autostart::set_enabled(enabled).map_err(|e| e.to_string())
@@ -3864,7 +4463,7 @@ fn resolve_item_name_and_icon(
     }
     let known = match id {
         106 => Some(("Original Resin", "Первородная смола")),
-        107 => Some(("Fragile Resin", "Слабая смола")),
+        107 => Some(("Story Key", "Ключ легенд")),
         201 => Some(("Primogems", "Камни истока")),
         202 => Some(("Mora", "Мора")),
         204 => Some(("Dust of Azoth", "Пыль Азота")),
@@ -3887,7 +4486,10 @@ fn resolve_item_name_and_icon(
         100082 => Some(("Luminescent Spine", "Светящееся брюшко")),
         100084 => Some(("Fish", "Рыба")),
         100085 => Some(("Crystal Core", "Кристальное ядро")),
-        220021 => Some(("Condensed Resin", "Густая смола")),
+        107009 => Some(("Fragile Resin", "Слабая смола")),
+        107012 => Some(("Transient Resin", "Переходная смола")),
+        220007 => Some(("Condensed Resin", "Густая смола")),
+        220021 => Some(("Parametric Transformer", "Параметрический преобразователь")),
         _ => None,
     };
     if let Some((en, ru)) = known {
@@ -5116,8 +5718,36 @@ pub fn run(
                 }
             });
 
-            // Start live_data, mob_drops, and events refreshers.
+            // Start live_data, mob_drops, hoyolab, and events refreshers.
             crate::mob_drops::start(&setup_backend.rt);
+            {
+                let hb = setup_backend.clone();
+                let hh = handle.clone();
+                crate::hoyolab::start_background(
+                    &setup_backend.rt,
+                    Arc::new(move || {
+                        let uid = hb
+                            .state_rx
+                            .borrow()
+                            .profile
+                            .as_ref()
+                            .map(|p| p.uid)
+                            .or_else(|| hb.settings.lock().ok().and_then(|s| s.active_profile))?;
+                        let auto_ci = hb
+                            .settings
+                            .lock()
+                            .map(|s| s.auto_checkin)
+                            .unwrap_or(true);
+                        Some((uid, is_russian(&hb), auto_ci))
+                    }),
+                    Arc::new(move |toast_msg| {
+                        let _ = hh.emit("aaru://updated", ());
+                        if let Some(msg) = toast_msg {
+                            let _ = hh.emit("aaru://toast", (msg, "ok"));
+                        }
+                    }),
+                );
+            }
             let live_handle = handle.clone();
             live_data::start_with_notify(Arc::new(move || {
                 let _ = live_handle.emit("aaru://updated", ());
@@ -5188,15 +5818,26 @@ pub fn run(
             launch_game,
             export_good_json,
             get_wish_url,
+            get_wishes_data,
+            fetch_wishes_from_game,
+            import_wishes_file,
+            export_wishes_file,
             get_settings,
             save_settings,
             set_language,
             set_sidebar_collapsed,
             open_folder,
+            open_external_url,
             set_probe_enabled,
             export_backup_zip,
             autostart_status,
             set_autostart,
+            open_hoyolab_login,
+            save_hoyolab_cookies,
+            set_auto_checkin,
+            logout_hoyolab,
+            refresh_hoyolab,
+            hoyolab_checkin,
         ])
         .run(tauri::generate_context!())
         .map_err(|e| anyhow::anyhow!("tauri error: {e}"))?;

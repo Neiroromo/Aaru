@@ -49,6 +49,7 @@ mod official_chests;
 mod planner_tab;
 mod probe;
 mod housekeeping;
+mod hoyolab;
 mod migrate;
 mod mob_drops;
 mod mob_watch;
@@ -62,6 +63,7 @@ mod upgrade_data;
 mod upgrade_store;
 mod window_capture;
 mod wish;
+mod wish_store;
 
 const APP_ID: &str = "Aaru";
 
@@ -169,6 +171,8 @@ pub struct CaptureProgress {
     /// Counts the connections to the game server, to tell a new one apart.
     pub session: u64,
     pub key_found: bool,
+    /// UID of the account that owns the currently active/saved session key.
+    pub key_uid: Option<u32>,
     pub items: bool,
     pub characters: bool,
     pub achievements: bool,

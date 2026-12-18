@@ -106,6 +106,10 @@ const weaponPassiveCache = {};
 const weaponRefPreview = {};
 const weaponLvlPreview = {};
 
+function normSearch(s) {
+  return String(s || '').toLowerCase().replace(/ё/g, 'е');
+}
+
 function hashData(obj) {
   const s = JSON.stringify(obj) || '';
   let h = 2166136261;
@@ -294,6 +298,16 @@ let selAchCat = 0;
 let achOnlyUnfinished = true;
 let achQuery = '';
 let achVer = 'all';
+let wishesData = null;
+let wishBucket = '301';
+let wishStars = new Set([5]);
+let wishSort = 'newest';
+let wishView = 'grid';
+let wishQuery = '';
+let wishPage = 1;
+let wishFetching = false;
+let wishProgressText = '';
+let wishTimerId = null;
 let eventsData = null;
 let simpleEvents = localStorage.getItem('aaru_simple_events') === '1';
 let mapData = null;
@@ -450,6 +464,10 @@ async function setPage(id) {
     clearInterval(evClockTimer);
     evClockTimer = null;
   }
+  if (id !== 'wishes' && wishTimerId) {
+    clearInterval(wishTimerId);
+    wishTimerId = null;
+  }
   const vp = document.querySelector('.viewport');
   vp?.classList.toggle('split-mode', id === 'characters' || id === 'achievements' || id === 'materials' || id === 'map');
   vp?.classList.toggle('map-mode', id === 'map');
@@ -502,6 +520,17 @@ async function loadPageData(id, force = false) {
     achData = fresh;
     if (!force && isTypingInPage('achievements')) return;
     renderAch();
+  } else if (id === 'wishes') {
+    const fresh = await invoke('get_wishes_data');
+    const h = hashData(fresh);
+    if (!force && h === lastJson.wishes) return;
+    lastJson.wishes = h;
+    wishesData = fresh;
+    if (!force && isTypingInPage('wishes') && document.getElementById('wishListWrap')) {
+      renderWishesListOnly();
+    } else {
+      renderWishes();
+    }
   } else if (id === 'map') {
     const fresh = await invoke('get_map_data', { mapId: mapState.activeMap });
     const h = hashData(fresh);
@@ -557,19 +586,30 @@ function updateChrome() {
 
   if (hub.active_profile) {
     document.getElementById('accName').textContent = hub.active_profile.nickname || 'Профиль';
-    document.getElementById('accUid').textContent = hub.active_profile.uid;
+    document.getElementById('accUid').textContent = `${hub.active_profile.uid} · ${hub.active_profile.region || ''}`;
   } else {
     document.getElementById('accName').textContent = 'Нет аккаунта';
     document.getElementById('accUid').textContent = '';
   }
 
+  const ddKeyPresent = !!(hub.capture_progress?.key_found || hub.saved_key);
+  const ddKeyUid = ddKeyPresent ? (hub.saved_key_uid || null) : null;
+  const keySvg = `<svg class="key-badge-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>`;
+
   document.getElementById('dd-acc').innerHTML = `
     <div style="padding:6px 10px;font-size:10.5px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-3);">Аккаунты</div>
-    ${hub.profiles.map(p => `
-      <button class="dd-item ${hub.active_profile?.uid === p.uid ? 'active' : ''}" onclick="selectProfile(${p.uid})">
-        <span>${esc(p.nickname || 'UID')} (${p.uid})</span>
-        <span style="color:var(--text-3)">${p.characters} перс.</span>
-      </button>`).join('') || `<div class="sub" style="padding:8px 10px;">Войдите в игру при включённом захвате</div>`}
+    ${hub.profiles.map(p => {
+      const hasKey = ddKeyUid !== null && ddKeyUid === p.uid;
+      return `
+      <button class="dd-item ${hub.active_profile?.uid === p.uid ? 'active' : ''} ${hasKey ? 'has-key' : ''}" onclick="selectProfile(${p.uid})" ${hasKey ? 'title="Активный ключ данных принадлежит этому аккаунту"' : ''}>
+        <span style="display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.nickname || 'UID')} (${p.uid})</span>
+          <span class="region-tag">${esc(p.region || 'EU')}</span>
+          ${hasKey ? `<span class="key-badge">${keySvg}Ключ</span>` : ''}
+        </span>
+        <span style="color:var(--text-3);flex-shrink:0;">${p.characters} перс.</span>
+      </button>`;
+    }).join('') || `<div class="sub" style="padding:8px 10px;">Войдите в игру при включённом захвате</div>`}
     <div style="height:1px;background:var(--border-subtle);margin:6px 0;"></div>
     ${hub.active_profile ? `<button class="dd-item" onclick="navigator.clipboard.writeText('${hub.active_profile.uid}');closeDD();showToast('UID скопирован','ok')"><span>Скопировать UID</span></button>` : ''}
     <button class="dd-item" onclick="closeDD();openSettings('accounts')"><span>Управление профилями...</span></button>
@@ -577,13 +617,213 @@ function updateChrome() {
 }
 
 // ==================== HUB ====================
+let hubTimerId = null;
+
+function fmtDurationRu(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (d > 0) return `${d}д ${h}ч`;
+  if (h > 0) return `${h}ч ${String(m).padStart(2, '0')}м`;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function hoyoStatusMeta(status) {
+  switch (status) {
+    case 'active':
+      return { dot: '', pill: 'Выполнен вход в HoYoLAB', acc: 'Токен активен и работает' };
+    case 'linked':
+      return { dot: '', pill: 'Выполнен вход в HoYoLAB', acc: 'Подключён (проверка...)' };
+    case 'notes_disabled':
+      return { dot: 'warn', pill: 'HoYoLAB: включите заметки', acc: 'Включите «Заметки в реальном времени» в HoYoLAB' };
+    case 'expired':
+      return { dot: 'bad', pill: 'HoYoLAB: токен истёк', acc: 'Токен устарел — войдите заново' };
+    case 'error':
+      return { dot: 'warn', pill: 'HoYoLAB: ошибка сети', acc: 'Не удалось проверить токен' };
+    default:
+      return { dot: 'paused', pill: 'HoYoLAB: не выполнен вход', acc: 'Не привязан' };
+  }
+}
+
+function computeLiveResin(note, fetchedAt) {
+  if (!note) return null;
+  const maxR = note.max_resin || 200;
+  const elapsed = Math.max(0, Math.floor(Date.now() / 1000) - (fetchedAt || 0));
+  const remFull = Math.max(0, (note.resin_recovery_secs || 0) - elapsed);
+  if (remFull <= 0) {
+    return { cur: maxR, max: maxR, nextSecs: 0, fullSecs: 0 };
+  }
+  const missing = Math.ceil(remFull / 480);
+  const cur = Math.max(0, maxR - missing);
+  const nextSecs = remFull % 480 === 0 ? 480 : remFull % 480;
+  return { cur, max: maxR, nextSecs, fullSecs: remFull };
+}
+
+function updateHubLiveTimers() {
+  if (currentPage !== 'hub' || !hub?.hoyolab?.daily_note) return;
+  const r = computeLiveResin(hub.hoyolab.daily_note, hub.hoyolab.fetched_at);
+  if (!r) return;
+  const curEl = document.getElementById('hubResinCur');
+  const barEl = document.getElementById('hubResinBar');
+  const nextEl = document.getElementById('hubResinNext');
+  const fullEl = document.getElementById('hubResinFull');
+  if (curEl) curEl.textContent = String(r.cur);
+  if (barEl) barEl.style.width = `${Math.min(100, (r.cur / r.max) * 100).toFixed(1)}%`;
+  if (nextEl) nextEl.textContent = r.fullSecs > 0 ? `+1 через ${fmtDurationRu(r.nextSecs)}` : 'Восстановлена полностью';
+  if (fullEl) fullEl.textContent = r.fullSecs > 0 ? `${r.max}/${r.max} через ${fmtDurationRu(r.fullSecs)}` : '';
+}
+
+async function doOpenHoYoLogin(uid = null, openCheckin = false) {
+  try {
+    await invoke('open_hoyolab_login', { uid, openCheckin });
+    showToast(openCheckin ? 'Открыта страница отметок HoYoLAB' : 'Войдите в HoYoLAB — окно закроется автоматически', 'info');
+  } catch (e) {
+    showToast(String(e), 'bad');
+  }
+}
+
+async function doLogoutHoYo(uid) {
+  await invoke('logout_hoyolab', { uid });
+  showToast('Выход из HoYoLAB выполнен', 'info');
+  await refreshAll(true);
+  if (document.getElementById('modal-settings')?.classList.contains('open')) openSettings('accounts');
+}
+
+async function doRefreshHoYo(uid = null) {
+  showToast('Обновление данных HoYoLAB...', 'info');
+  const snap = await invoke('refresh_hoyolab', { uid });
+  await refreshAll(true);
+  if (document.getElementById('modal-settings')?.classList.contains('open')) openSettings('accounts');
+  if (snap.status === 'active') showToast('Данные HoYoLAB обновлены', 'ok');
+  else if (snap.error) showToast(snap.error, 'bad');
+}
+
+async function doSaveHoYoCookie(uid) {
+  const inp = document.getElementById(`hoyoCkInp_${uid}`);
+  const raw = inp?.value?.trim() || '';
+  if (!raw) return;
+  try {
+    const snap = await invoke('save_hoyolab_cookies', { uid, rawCookie: raw });
+    await refreshAll(true);
+    if (document.getElementById('modal-settings')?.classList.contains('open')) openSettings('accounts');
+    if (snap.status === 'active') showToast('HoYoLAB подключён', 'ok');
+    else showToast(snap.error || 'Cookie сохранены', 'info');
+  } catch (e) {
+    showToast(String(e), 'bad');
+  }
+}
+
+async function toggleAutoCheckin(el) {
+  const next = !hub.auto_checkin;
+  hub.auto_checkin = next;
+  el?.classList.toggle('on', next);
+  await invoke('set_auto_checkin', { enabled: next });
+  showToast(next ? 'Автоотметка включена (сброс в 00:00 UTC+8)' : 'Автоотметка выключена', 'info');
+}
+
+async function doHoYoCheckin() {
+  try {
+    const res = await invoke('hoyolab_checkin', { uid: null });
+    if (res === 'ok') showToast('Ежедневная награда HoYoLAB получена!', 'ok');
+    else if (res === 'already') showToast('Сегодня вы уже отметились', 'info');
+    else if (res === 'captcha') {
+      showToast('HoYoLAB запросил капчу — открываю страницу отметок', 'info');
+      await doOpenHoYoLogin(null, true);
+    }
+    await refreshAll(true);
+  } catch (e) {
+    showToast(String(e), 'bad');
+  }
+}
+
+function openHubEventDetail(idx) {
+  const e = hub?.active_events?.[idx];
+  if (!e) return;
+  document.getElementById('launchModalBody').innerHTML = `
+    <div class="modal-hd"><strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(e.title)}</strong><button class="btn btn-ghost btn-sm btn-icon" onclick="closeModals()">✕</button></div>
+    <div class="modal-bd">
+      ${e.banner ? `<img class="ev-detail-cover" src="${esc(e.banner)}" onerror="this.remove()" />` : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <span class="pill">${fmtFullDate(e.start)} — ${fmtFullDate(e.end)}</span>
+      </div>
+      ${e.description ? `<div class="passive-desc" style="max-height:240px;overflow-y:auto;">${esc(e.description)}</div>` : `<div class="sub">Подробное описание отсутствует</div>`}
+    </div>
+    <div class="modal-ft">
+      <button class="btn btn-sm" onclick="closeModals();setPage('events')">Показать на ленте событий</button>
+      <button class="btn btn-primary btn-sm" onclick="closeModals()">Закрыть</button>
+    </div>`;
+  openModal('modal-launch');
+}
+
+function openExternalCheckin() {
+  const lang = hub?.language === 'en' ? 'en-us' : 'ru-ru';
+  invoke('open_external_url', {
+    url: `https://act.hoyolab.com/ys/event/signin-sea-v3/index.html?act_id=e202102251931481&lang=${lang}`,
+  }).catch(e => showToast(String(e), 'bad'));
+}
+
 function renderHub() {
   if (!hub) return;
   const achPct = hub.ach_total ? ((hub.ach_done * 100) / hub.ach_total).toFixed(1) : 0;
-  const keyOk = hub.capture_progress.key_found || hub.saved_key;
-  const keyLabel = hub.capture_progress.key_found
-    ? 'Ключ данных: активен'
-    : (hub.saved_key ? 'Ключ данных: сохранён' : 'Ключ данных: отсутствует');
+  const keyPresent = !!(hub.capture_progress.key_found || hub.saved_key);
+  const activeUid = hub.active_profile?.uid || null;
+  const keyUid = keyPresent ? (hub.saved_key_uid || null) : null;
+  const keyMismatch = !!(keyPresent && keyUid && activeUid && keyUid !== activeUid);
+  const keyOwnerProf = keyUid ? (hub.profiles || []).find(p => p.uid === keyUid) : null;
+  const keyOwnerLabel = keyOwnerProf ? `${keyOwnerProf.nickname || 'UID'} (${keyUid})` : (keyUid ? `UID ${keyUid}` : '');
+  const keyDotCls = keyMismatch ? 'warn' : (keyPresent ? '' : 'paused');
+  const keyLabel = keyMismatch
+    ? 'Ключ не подходит к аккаунту'
+    : (hub.capture_progress.key_found
+      ? 'Ключ данных: активен'
+      : (hub.saved_key ? 'Ключ данных: сохранён' : 'Ключ данных: отсутствует'));
+  const keyTitle = keyMismatch
+    ? `Сохранённый ключ данных относится к ${keyOwnerLabel}. Нажмите, чтобы переключиться на этот аккаунт.`
+    : (keyPresent && keyOwnerLabel ? `Ключ данных привязан к ${keyOwnerLabel}` : '');
+
+  const hl = hub.hoyolab || { status: 'not_linked' };
+  const hlMeta = hoyoStatusMeta(hl.status);
+  const hlOk = hl.status === 'active';
+  const lockedCls = hlOk ? '' : 'locked';
+  const lockClick = hlOk ? '' : `onclick="doOpenHoYoLogin()" title="Нажмите, чтобы войти в HoYoLAB"`;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const note = hl.daily_note;
+  const resinLive = computeLiveResin(note, hl.fetched_at);
+  const resinPct = resinLive ? Math.min(100, (resinLive.cur / resinLive.max) * 100).toFixed(1) : 0;
+
+  // Abyss
+  const ab = hl.abyss;
+  const abEnd = (ab?.end_time > nowSec ? ab.end_time : hub.abyss_end_fallback) || 0;
+  const abLeft = abEnd > nowSec ? fmtDurationRu(abEnd - nowSec) : '—';
+
+  // Theater
+  const th = hl.theater;
+  const thEnd = (th?.end_time > nowSec ? th.end_time : hub.theater_end_fallback) || 0;
+  const thLeft = thEnd > nowSec ? fmtDurationRu(thEnd - nowSec) : '—';
+
+  // Stygian Onslaught
+  const on = hl.onslaught;
+  const onActive = !!(on && on.active && on.end_time > nowSec);
+  const onNextStart = (on && !onActive && on.start_time > nowSec ? on.start_time : hub.onslaught_next_start) || 0;
+
+  // Expeditions
+  const exps = note?.expeditions || [];
+  const elapsed = Math.max(0, nowSec - (hl.fetched_at || nowSec));
+  const finishedExps = exps.filter(e => e.status === 'Finished' || (e.remained_secs - elapsed) <= 0);
+  const ongoingExps = exps.filter(e => e.status !== 'Finished' && (e.remained_secs - elapsed) > 0);
+  const minExpRem = ongoingExps.length ? Math.min(...ongoingExps.map(e => Math.max(0, e.remained_secs - elapsed))) : 0;
+
+  // Check-in
+  const ci = hl.checkin;
+  const ciOk = !!ci && hl.status !== 'not_linked' && hl.status !== 'expired';
+
+  // Realm coin & Transformer
+  const hcRem = note ? Math.max(0, (note.home_coin_recovery_secs || 0) - elapsed) : 0;
+  const trRem = note ? Math.max(0, (note.transformer_secs || 0) - elapsed) : 0;
+
   document.getElementById('page-hub').innerHTML = `
     ${(hub.capture_progress.failed || hub.capture_error) ? `
       <div class="banner-err">
@@ -599,8 +839,9 @@ function renderHub() {
             <div class="hero-num">${esc(hub.live_version || '—')}</div>
           </div>
           <div class="hero-status">
-            <span class="pill"><span class="live-dot ${keyOk ? '' : 'paused'}"></span> ${keyLabel}</span>
+            <span class="pill ${keyMismatch ? 'key-mismatch clickable' : ''}" ${keyMismatch ? `onclick="selectProfile(${keyUid})"` : ''} ${keyTitle ? `title="${esc(keyTitle)}"` : ''}><span class="live-dot ${keyDotCls}"></span> ${keyLabel}</span>
             <span class="pill"><span class="live-dot ${hub.capturing ? '' : 'paused'}"></span> ${hub.capturing ? 'Захват активен' : 'Захват на паузе'}</span>
+            <span class="pill clickable" onclick="openSettings('accounts')" title="Настройки связки с HoYoLAB"><span class="live-dot ${hlMeta.dot}"></span> ${hlMeta.pill}</span>
           </div>
         </div>
         <div class="hero-bottom">
@@ -619,45 +860,210 @@ function renderHub() {
 
       <div class="card">
         <div class="kicker"><span>Активные события</span><button class="btn btn-ghost btn-sm" onclick="setPage('events')">Все</button></div>
-        ${hub.active_events.slice(0, 3).map(e => `
-          <div class="list-row">
-            <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(e.title)}">${esc(e.title)}</span>
+        ${hub.active_events.slice(0, 4).map((e, idx) => `
+          <div class="list-row" style="cursor:pointer;" onclick="openHubEventDetail(${idx})" title="${esc(e.title)} — нажмите для подробностей">
+            <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(e.title)}</span>
             <span style="font-family:var(--font-mono);font-size:12px;color:var(--text-3);flex-shrink:0;">${e.days_left} дн.</span>
           </div>`).join('') || `<div class="sub">События загружаются...</div>`}
       </div>
     </div>
 
-    <div class="g-4">
-      <div class="card" style="cursor:pointer;" onclick="setPage('characters')">
-        <div class="kicker">Герои и оружие</div>
-        <div class="kpi-val">${hub.character_count}</div>
-        <div class="sub">Оружия: ${hub.weapon_count}</div>
+    <div class="hoyo-grid-2">
+      <!-- RESIN CARD -->
+      <div class="card hoyo-card ${lockedCls}" ${lockClick}>
+        <div class="kicker">
+          <span>Смола</span>
+          ${hlOk
+            ? `<button class="btn btn-ghost btn-sm" style="height:22px;padding:0 7px;font-size:11px;" onclick="event.stopPropagation();doRefreshHoYo()">↻ Обновить</button>`
+            : `<span class="hoyo-lock-tag">Войти в HoYoLAB</span>`}
+        </div>
+        <div class="resin-hero">
+          <div class="resin-ico-lg"><img src="${iconUrl('UI_ItemIcon_106')}" onerror="this.style.display='none'" /></div>
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:baseline;gap:6px;">
+              <strong id="hubResinCur" style="font-size:24px;font-family:var(--font-mono);line-height:1;">${resinLive ? resinLive.cur : '—'}</strong>
+              <span style="font-size:13px;color:var(--text-3);font-family:var(--font-mono);">/ ${resinLive ? resinLive.max : 200}</span>
+              <span style="font-size:11.5px;color:var(--text-3);margin-left:auto;">Первородная</span>
+            </div>
+            <div class="progress" style="margin-top:6px;"><div id="hubResinBar" style="width:${resinPct}%"></div></div>
+            <div class="resin-timers">
+              <span id="hubResinNext">${resinLive ? (resinLive.fullSecs > 0 ? `+1 через ${fmtDurationRu(resinLive.nextSecs)}` : 'Восстановлена полностью') : 'Требуется вход в HoYoLAB'}</span>
+              <span id="hubResinFull" style="color:var(--text-3);">${resinLive && resinLive.fullSecs > 0 ? `${resinLive.max}/${resinLive.max} через ${fmtDurationRu(resinLive.fullSecs)}` : ''}</span>
+            </div>
+          </div>
+        </div>
+        <div class="resin-sub-grid">
+          <div class="resin-sub-tile" title="Густая смола (из инвентаря игры)">
+            <img src="${iconUrl('UI_ItemIcon_211')}" onerror="this.style.display='none'" />
+            <div style="min-width:0;"><div class="rs-lbl">Густая</div><div class="rs-val">${hub.resin_condensed} / 5</div></div>
+          </div>
+          <div class="resin-sub-tile" title="Слабая смола (из инвентаря игры)">
+            <img src="${iconUrl('UI_ItemIcon_210')}" onerror="this.style.display='none'" />
+            <div style="min-width:0;"><div class="rs-lbl">Слабая</div><div class="rs-val">${hub.resin_fragile}</div></div>
+          </div>
+          <div class="resin-sub-tile" title="Переходная смола из Чайника (из инвентаря игры)">
+            <img src="${iconUrl('UI_ItemIcon_107012')}" onerror="this.style.display='none'" />
+            <div style="min-width:0;"><div class="rs-lbl">Переходная</div><div class="rs-val">${hub.resin_transient}</div></div>
+          </div>
+        </div>
       </div>
-      <div class="card" style="cursor:pointer;" onclick="setPage('achievements')">
-        <div class="kicker">Достижения ${primoHtml(hub.ach_primos_left)}</div>
-        <div class="kpi-val">${grouped(hub.ach_done)} <span style="font-size:14px;color:var(--text-3)">/ ${grouped(hub.ach_total)}</span></div>
-        <div class="progress"><div style="width:${achPct}%"></div></div>
-      </div>
-      <div class="card" style="cursor:pointer;" onclick="setPage('materials')">
-        <div class="kicker">Мора</div>
-        <div class="kpi-val">${compact(hub.mora)}</div>
-        <div class="sub">${grouped(hub.mora)} · ${grouped(hub.item_count)} предм.</div>
-      </div>
-      <div class="card" style="cursor:pointer;" onclick="setPage('planner')">
-        <div class="kicker">Планировщик</div>
-        <div class="kpi-val">${hub.planner_goal_count}</div>
-        <div class="sub">Активных целей</div>
+
+      <!-- ENDGAME CARD (Abyss + Theater + Stygian Onslaught) -->
+      <div class="card hoyo-card ${lockedCls}" ${lockClick}>
+        <div class="kicker">
+          <span>Испытания</span>
+          ${hlOk ? `<span style="font-size:11px;color:var(--text-3);">HoYoLAB</span>` : `<span class="hoyo-lock-tag">Войти в HoYoLAB</span>`}
+        </div>
+        <div class="eg-row">
+          <div style="min-width:0;">
+            <strong style="font-size:13px;">Витая Бездна</strong>
+            <div class="sub">${ab ? (ab.unlocked ? `Этаж ${esc(ab.max_floor || '—')} · конец через ${abLeft}` : `Закрыта · конец через ${abLeft}`) : `Конец через ${abLeft}`}</div>
+          </div>
+          <div class="eg-meta">
+            <span class="eg-star">★ ${ab ? ab.total_star : '—'}/36</span>
+          </div>
+        </div>
+        <div class="eg-row">
+          <div style="min-width:0;">
+            <strong style="font-size:13px;">Театр Воображариум</strong>
+            <div class="sub">${th ? (th.cleared ? `Пройден (Акт ${th.max_act}) · конец через ${thLeft}` : `Не пройден · конец через ${thLeft}`) : `Конец через ${thLeft}`}</div>
+          </div>
+          <div class="eg-meta">
+            <span class="eg-star">★ ${th ? th.stars : '—'}</span>
+          </div>
+        </div>
+        <div class="eg-row">
+          <div style="min-width:0;">
+            <strong style="font-size:13px;">Мрачное нашествие</strong>
+            <div class="sub">${onActive
+              ? `${on.cleared ? `Сложность ${on.difficulty}${on.best_seconds ? ` · ${on.best_seconds}с` : ''}` : 'Не пройдено'} · конец через ${fmtDurationRu(on.end_time - nowSec)}`
+              : (onNextStart > nowSec ? `Активируется через ${fmtDurationRu(onNextStart - nowSec)}` : 'Сейчас не активно')}</div>
+          </div>
+          <div class="eg-meta">
+            <span style="color:${onActive ? 'var(--ok)' : 'var(--text-3)'};font-size:11.5px;">${onActive ? 'Активно' : 'Ожидание'}</span>
+          </div>
+        </div>
       </div>
     </div>
 
-    <div class="card">
-      <div class="kicker">Живая лента событий из трафика</div>
-      ${hub.recent_changes.map(c => `
-        <div class="list-row">
-          <span>${esc(c.label)}</span>
-          <strong style="font-family:var(--font-mono);color:${c.delta >= 0 ? 'var(--ok)' : 'var(--bad)'};">${c.delta >= 0 ? '+' : ''}${grouped(c.delta)}</strong>
-        </div>`).join('') || `<div class="sub">Пока событий в этой сессии нет — они появятся автоматически во время игры.</div>`}
+    <div class="hoyo-grid-2">
+      <!-- EXPEDITIONS & DAILY NOTES CARD -->
+      <div class="card hoyo-card ${lockedCls}" ${lockClick}>
+        <div class="kicker">
+          <span>Экспедиции и активности</span>
+          ${finishedExps.length > 0
+            ? `<span class="dom-today-tag">Собрать: ${finishedExps.length}</span>`
+            : (hlOk ? `<span style="font-size:11px;color:var(--text-3);font-family:var(--font-mono);">${exps.length}/${note?.max_expeditions || 5}</span>` : `<span class="hoyo-lock-tag">Войти в HoYoLAB</span>`)}
+        </div>
+        ${exps.length ? `
+          <div class="exp-avatars">
+            ${exps.map(e => {
+              const done = e.status === 'Finished' || (e.remained_secs - elapsed) <= 0;
+              return `<div class="exp-ava ${done ? 'done' : ''}" title="${done ? 'Экспедиция завершена — можно забрать!' : 'Осталось ' + fmtDurationRu(e.remained_secs - elapsed)}"><img src="${esc(e.avatar_icon)}" onerror="this.style.display='none'" /></div>`;
+            }).join('')}
+            <span style="font-size:12px;color:${finishedExps.length ? 'var(--gold)' : 'var(--text-2)'};margin-left:4px;">
+              ${finishedExps.length ? `Завершено и не собрано: ${finishedExps.length}` : (minExpRem > 0 ? `Ближайшая через ${fmtDurationRu(minExpRem)}` : 'Все в пути')}
+            </span>
+          </div>` : `<div class="sub" style="margin-bottom:8px;">${hlOk ? 'Активных экспедиций нет' : 'Войдите в HoYoLAB, чтобы видеть статус экспедиций'}</div>`}
+        <div class="dn-mini-grid">
+          <div class="dn-mini">
+            <span>Ежедневные поручения</span>
+            <strong>${note ? `${note.finished_tasks}/${note.total_tasks} ${note.extra_task_claimed ? '· ✓ Катерина' : '· не забрана'}` : '—'}</strong>
+          </div>
+          <div class="dn-mini">
+            <span>Монеты Чайника</span>
+            <strong>${note ? `${grouped(note.current_home_coin)}/${grouped(note.max_home_coin)}${hcRem > 0 ? ` · ${fmtDurationRu(hcRem)}` : ' · полн.'}` : '—'}</strong>
+          </div>
+          <div class="dn-mini">
+            <span>Преобразователь</span>
+            <strong style="color:${note?.transformer_ready ? 'var(--gold)' : 'var(--text-1)'};">${note ? (!note.transformer_obtained ? 'Не получен' : (note.transformer_ready ? 'Не использован' : fmtDurationRu(trRem))) : '—'}</strong>
+          </div>
+          <div class="dn-mini">
+            <span>Скидки на боссов</span>
+            <strong>${note ? `${note.weekly_discount_left} / ${note.weekly_discount_max}` : '—'}</strong>
+          </div>
+        </div>
+      </div>
+
+      <!-- DAILY CHECK-IN CARD -->
+      <div class="card hoyo-card ${ciOk ? '' : 'locked'}" ${ciOk ? '' : `onclick="doOpenHoYoLogin()" title="Нажмите, чтобы войти в HoYoLAB"`}>
+        <div class="kicker">
+          <span>Ежедневные отметки HoYoLAB</span>
+          ${ciOk
+            ? `<span style="font-size:11px;color:${ci.is_signed ? 'var(--ok)' : 'var(--gold)'};font-weight:600;">${ci.is_signed ? '✓ Отмечено' : '● Не отмечено'}</span>`
+            : `<span class="hoyo-lock-tag">Войти в HoYoLAB</span>`}
+        </div>
+        ${ci?.strip?.length ? `
+          <div class="ci-strip">
+            ${ci.strip.map(d => {
+              const cls = d.state === 'today_signed' ? 'today-signed'
+                : (d.state === 'today_unsigned' ? 'today-unsigned' : d.state);
+              const mark = (d.state === 'claimed' || d.state === 'today_signed')
+                ? '<span class="ci-day-mark ok">✓</span>'
+                : (d.state === 'missed'
+                  ? '<span class="ci-day-mark miss">✕</span>'
+                  : (d.state === 'today_unsigned' ? '<span class="ci-day-mark wait">!</span>' : ''));
+              const isToday = d.state === 'today_signed' || d.state === 'today_unsigned';
+              return `
+                <div class="ci-day ${cls}" title="День ${d.day}: ${esc(d.name)} ×${d.cnt}">
+                  <div class="ci-day-ico">
+                    <img src="${esc(d.icon)}" onerror="this.style.display='none'" />
+                    ${mark}
+                  </div>
+                  <span class="ci-day-cnt">×${d.cnt}</span>
+                  <span class="ci-day-num" style="${isToday ? 'color:var(--text-1);font-weight:700;' : ''}">${isToday ? 'Сегодня' : `День ${d.day}`}</span>
+                </div>`;
+            }).join('')}
+          </div>` : `
+          <div class="ci-box">
+            <div class="resin-ico-lg" style="width:38px;height:38px;">✦</div>
+            <div style="min-width:0;flex:1;">
+              <strong style="font-size:13.5px;">Календарь отметок HoYoLAB</strong>
+              <div class="sub">Проверяйте и забирайте ежедневные награды сайта</div>
+            </div>
+          </div>`}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;padding:7px 10px;border-radius:8px;background:rgba(255,255,255,0.025);border:1px solid var(--border-subtle);" onclick="event.stopPropagation()">
+          <div>
+            <div style="font-size:12px;font-weight:600;color:var(--text-1);">Автоотметка</div>
+            <div class="sub" style="font-size:10.5px;">При запуске Aaru и в 00:00 UTC+8</div>
+          </div>
+          <span class="switch ${hub.auto_checkin ? 'on' : ''}" onclick="event.stopPropagation();toggleAutoCheckin(this)"></span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          ${ciOk ? `
+            <button class="btn ${ci.is_signed ? '' : 'btn-primary'} btn-sm" style="flex:1;" ${ci.is_signed ? 'disabled' : ''} onclick="event.stopPropagation();doHoYoCheckin()">${ci.is_signed ? '✓ Отмечено сегодня' : 'Отметиться'}</button>
+            <button class="btn btn-sm" onclick="event.stopPropagation();openExternalCheckin()">Календарь</button>`
+            : `<button class="btn btn-primary btn-sm" style="flex:1;" onclick="event.stopPropagation();doOpenHoYoLogin()">Войти в HoYoLAB</button>`}
+        </div>
+      </div>
+    </div>
+
+    <div class="hub-mini-row">
+      <div class="card hub-mini-combined">
+        <div class="hub-mini-half" onclick="setPage('achievements')">
+          <div class="hub-mini-top">
+            <span class="hub-mini-kicker">Достижения</span>
+            ${primoHtml(hub.ach_primos_left)}
+          </div>
+          <div class="hub-mini-main">
+            <div class="hub-mini-val">${grouped(hub.ach_done)} <span style="font-size:11.5px;font-weight:500;color:var(--text-3)">/ ${grouped(hub.ach_total)}</span></div>
+            <span class="hub-mini-sub" style="font-family:var(--font-mono);">${achPct}%</span>
+          </div>
+          <div class="progress"><div style="width:${achPct}%"></div></div>
+        </div>
+        <div class="hub-mini-half" onclick="setPage('planner')">
+          <div class="hub-mini-top">
+            <span class="hub-mini-kicker">Планировщик</span>
+            <span class="hub-mini-sub">→</span>
+          </div>
+          <div class="hub-mini-main">
+            <div class="hub-mini-val">${hub.planner_goal_count}</div>
+            <span class="hub-mini-sub">Активных целей</span>
+          </div>
+        </div>
+      </div>
     </div>`;
+  if (!hubTimerId) hubTimerId = setInterval(updateHubLiveTimers, 1000);
 }
 
 // ==================== CHARACTERS (Materials on Top, Levels-Only Talents, 1-Col 1-4 Substats) ====================
@@ -700,10 +1106,10 @@ function renderCharsListOnly() {
   const list = document.getElementById('charListInner');
   const det = document.getElementById('charDetailInner');
   if (!list || !charsData) return;
-  const q = charQuery.trim().toLowerCase();
+  const q = normSearch(charQuery.trim());
 
   if (charTab === 'weapons') {
-    const ws = charsData.weapons.filter(w => matchesWeaponFilter(w.weapon_type) && (!q || w.name.toLowerCase().includes(q)));
+    const ws = charsData.weapons.filter(w => matchesWeaponFilter(w.weapon_type) && (!q || normSearch(w.name).includes(q)));
     if (!ws.some(w => 'ow-' + w.guid === selCharGuid) && ws.length) selCharGuid = 'ow-' + ws[0].guid;
     list.innerHTML = ws.map(w => `
       <div class="char-item ${selCharGuid === 'ow-' + w.guid ? 'active' : ''}" data-sel="ow-${w.guid}" onclick="selCharGuid='ow-${w.guid}';renderCharsListOnly()">
@@ -768,8 +1174,8 @@ function renderCharsListOnly() {
   }
 
   if (charTab === 'upcoming') {
-    const ucs = charsData.upcoming_characters.filter(c => (charElem === 'all' || c.element_key === charElem) && matchesWeaponFilter(c.weapon_type) && (!q || c.name.toLowerCase().includes(q) || c.name_en.toLowerCase().includes(q)));
-    const uws = charsData.upcoming_weapons.filter(w => charElem === 'all' && matchesWeaponFilter(w.weapon_type) && (!q || w.name.toLowerCase().includes(q)));
+    const ucs = charsData.upcoming_characters.filter(c => (charElem === 'all' || c.element_key === charElem) && matchesWeaponFilter(c.weapon_type) && (!q || normSearch(c.name).includes(q) || normSearch(c.name_en).includes(q)));
+    const uws = charsData.upcoming_weapons.filter(w => charElem === 'all' && matchesWeaponFilter(w.weapon_type) && (!q || normSearch(w.name).includes(q)));
     const validUc = ucs.some(c => 'uc-' + c.id === selCharGuid);
     const validUw = uws.some(w => 'uw-' + w.id === selCharGuid);
     if (!validUc && !validUw) {
@@ -844,7 +1250,7 @@ function renderCharsListOnly() {
     return;
   }
 
-  const owned = charsData.owned.filter(c => (charElem === 'all' || c.element_key === charElem) && matchesWeaponFilter(c.weapon_type) && (!q || c.name.toLowerCase().includes(q) || c.name_en.toLowerCase().includes(q)));
+  const owned = charsData.owned.filter(c => (charElem === 'all' || c.element_key === charElem) && matchesWeaponFilter(c.weapon_type) && (!q || normSearch(c.name).includes(q) || normSearch(c.name_en).includes(q)));
   if (!owned.some(c => c.guid === selCharGuid) && owned.length) selCharGuid = owned[0].guid;
 
   list.innerHTML = owned.map(c => `
@@ -983,8 +1389,8 @@ function renderMatsGrid() {
   const grid = document.getElementById('matGridInner');
   const det = document.getElementById('matDetailInner');
   if (!grid || !matsData) return;
-  const q = matQuery.trim().toLowerCase();
-  const list = matsData.items.filter(m => (!matOnlyPlan || m.needed > 0) && (!q || m.name.toLowerCase().includes(q)));
+  const q = normSearch(matQuery.trim());
+  const list = matsData.items.filter(m => (!matOnlyPlan || m.needed > 0) && (!q || normSearch(m.name).includes(q)));
   if (!list.some(m => m.id === selMatId) && list.length) selMatId = list[0].id;
 
   grid.innerHTML = list.slice(0, 260).map(m => {
@@ -1123,9 +1529,9 @@ function toggleOverlayPopup() {
 
 function filterPlannerPicker(kind, query) {
   if (!plannerData) return;
-  const q = (query || '').trim().toLowerCase();
+  const q = normSearch((query || '').trim());
   const list = kind === 'c' ? plannerData.character_picker : plannerData.weapon_picker;
-  const filtered = list.filter(e => !q || e.name.toLowerCase().includes(q) || e.subtitle.toLowerCase().includes(q));
+  const filtered = list.filter(e => !q || normSearch(e.name).includes(q) || normSearch(e.subtitle).includes(q));
   const box = document.getElementById(kind === 'c' ? 'pl-pick-c-list' : 'pl-pick-w-list');
   if (!box) return;
   box.innerHTML = filtered.slice(0, 120).map(e => {
@@ -1391,7 +1797,7 @@ function renderAchListOnly() {
   const pane = document.getElementById('achListPane');
   if (!pane || !achData) return;
   const cat = achData.categories[selAchCat] || achData.categories[0];
-  const q = achQuery.trim().toLowerCase();
+  const q = normSearch(achQuery.trim());
   const rawGroups = (cat?.groups && cat.groups.length)
     ? cat.groups
     : (cat?.items || []).map(a => [a]);
@@ -1399,7 +1805,7 @@ function renderAchListOnly() {
   const matchItem = (a) =>
     (!achOnlyUnfinished || !a.done) &&
     (achVer === 'all' || a.ver === achVer) &&
-    (!q || a.name.toLowerCase().includes(q) || a.desc.toLowerCase().includes(q));
+    (!q || normSearch(a.name).includes(q) || normSearch(a.desc).includes(q));
 
   const visibleGroups = rawGroups
     .map(g => ({ all: g, shown: g.filter(matchItem) }))
@@ -2981,13 +3387,13 @@ function renderMapSidebarBody() {
   railEl.innerHTML = railHtml;
 
   // Build right pane (search results, shortcuts, or active group grid)
-  const q = mapState.search.trim().toLowerCase();
+  const q = normSearch(mapState.search.trim());
   let paneHtml = '';
   if (q) {
     const matches = [];
     for (const g of mapData.groups) {
       for (const it of g.items) {
-        if (it.name.toLowerCase().includes(q)) matches.push(it);
+        if (normSearch(it.name).includes(q)) matches.push(it);
       }
     }
     paneHtml = `
@@ -3841,8 +4247,45 @@ async function openSettings(tab = 'general') {
           </div>
         </div>
         <div class="settings-pane ${tab==='accounts'?'active':''}" id="sp-accounts">
-          <div class="kicker">Сохранённые аккаунты</div>
-          ${(hub?.profiles || []).map(p => `<div class="list-row"><div><strong>${esc(p.nickname || 'UID')} (${p.uid})</strong><div class="sub">${p.items} предм. · ${p.characters} перс. · ${p.achievements} ачивок</div></div><button class="btn btn-danger btn-sm" onclick="confirmDelProfile(this,${p.uid})">Удалить</button></div>`).join('')}
+          <div class="kicker">Игровые аккаунты и связка с HoYoLAB</div>
+          ${(hub?.profiles || []).map(p => {
+            const hm = hoyoStatusMeta(p.hoyolab_status);
+            const hasKey = !!(hub && (hub.capture_progress?.key_found || hub.saved_key) && hub.saved_key_uid === p.uid);
+            return `
+              <div class="acc-hoyo-card ${hasKey ? 'has-key' : ''}">
+                <div class="acc-hoyo-row">
+                  <div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <strong>${esc(p.nickname || 'UID')} (${p.uid})</strong>
+                      <span class="region-tag">${esc(p.region || 'EU')}</span>
+                      ${hasKey ? `<span class="key-badge" title="Сохранённый ключ данных относится к этому аккаунту"><svg class="key-badge-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>Ключ данных</span>` : ''}
+                    </div>
+                    <div class="sub">${p.items} предм. · ${p.characters} перс. · ${p.achievements} ачивок</div>
+                  </div>
+                  <button class="btn btn-danger btn-sm" onclick="confirmDelProfile(this,${p.uid})">Удалить</button>
+                </div>
+                <div class="acc-hoyo-row" style="padding-top:6px;border-top:1px solid var(--border-subtle);">
+                  <div style="display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-2);">
+                    <span class="live-dot ${hm.dot}"></span>
+                    <span>HoYoLAB: <strong style="color:var(--text-1);">${hm.acc}</strong></span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    ${p.hoyolab_linked ? `
+                      <button class="btn btn-sm" onclick="doRefreshHoYo(${p.uid})">Проверить</button>
+                      <button class="btn btn-sm" onclick="doOpenHoYoLogin(${p.uid})">Войти заново</button>
+                      <button class="btn btn-danger btn-sm" onclick="doLogoutHoYo(${p.uid})">Разлогиниться</button>
+                    ` : `
+                      <button class="btn btn-primary btn-sm" onclick="doOpenHoYoLogin(${p.uid})">Войти в HoYoLAB</button>
+                      <button class="btn btn-ghost btn-sm" onclick="document.getElementById('hoyoCkWrap_${p.uid}').style.display='flex'">Cookie</button>
+                    `}
+                  </div>
+                </div>
+                <div id="hoyoCkWrap_${p.uid}" style="display:none;gap:6px;align-items:center;margin-top:4px;">
+                  <input class="input" id="hoyoCkInp_${p.uid}" placeholder="ltuid_v2=...; ltoken_v2=..." style="flex:1;height:28px;font-size:11.5px;" />
+                  <button class="btn btn-primary btn-sm" onclick="doSaveHoYoCookie(${p.uid})">Сохранить</button>
+                </div>
+              </div>`;
+          }).join('') || `<div class="sub">Сначала войдите в игру при включённом захвате, чтобы появился игровой профиль.</div>`}
           <button class="btn btn-sm" onclick="invoke('open_folder',{kind:'profiles'})">Открыть папку профилей</button>
         </div>
         <div class="settings-pane ${tab==='backup'?'active':''}" id="sp-backup">
@@ -4038,6 +4481,494 @@ async function doSaveSettings() {
   await refreshAll();
 }
 
+// ==================== WISHES (МОЛИТВЫ) ====================
+const WISH_PAGE_SIZE = 100;
+
+function fmtWishCountdown(endTs) {
+  const diff = Math.max(0, Math.floor(endTs - Date.now() / 1000));
+  if (diff <= 0) return { text: 'Завершён', urgent: true };
+  const d = Math.floor(diff / 86400);
+  const h = Math.floor((diff % 86400) / 3600);
+  const m = Math.floor((diff % 3600) / 60);
+  const s = diff % 60;
+  const pad = n => String(n).padStart(2, '0');
+  const text = d > 0 ? `${d}д ${pad(h)}ч ${pad(m)}м ${pad(s)}с` : `${pad(h)}ч ${pad(m)}м ${pad(s)}с`;
+  return { text, urgent: diff < 48 * 3600 };
+}
+
+function updateWishBannerTimers() {
+  if (currentPage !== 'wishes') return;
+  document.querySelectorAll('.wish-banner-timer[data-end]').forEach(el => {
+    const endTs = Number(el.dataset.end || 0);
+    if (!endTs) return;
+    const { text, urgent } = fmtWishCountdown(endTs);
+    const span = el.querySelector('.wbt-val');
+    if (span) span.textContent = text;
+    el.classList.toggle('urgent', urgent);
+  });
+}
+
+function ensureWishTimer() {
+  if (wishTimerId) clearInterval(wishTimerId);
+  wishTimerId = setInterval(updateWishBannerTimers, 1000);
+}
+
+function wishOutcomeLabel(o) {
+  if (o === 'win') return 'Выигран 50/50';
+  if (o === 'loss') return 'Проигран 50/50';
+  if (o === 'guaranteed') return 'Гарант';
+  return '—';
+}
+
+function wishOutcomeShort(o) {
+  if (o === 'win') return '50/50 ✓';
+  if (o === 'loss') return '50/50 ✕';
+  if (o === 'guaranteed') return 'Гарант';
+  return '';
+}
+
+function setWishBucket(bk) {
+  wishBucket = bk;
+  wishPage = 1;
+  renderWishes();
+}
+
+function toggleWishStar(star) {
+  if (wishStars.has(star)) {
+    if (wishStars.size > 1) wishStars.delete(star);
+  } else {
+    wishStars.add(star);
+  }
+  wishPage = 1;
+  renderWishesListOnly();
+}
+
+function toggleWishSort() {
+  wishSort = wishSort === 'newest' ? 'oldest' : 'newest';
+  wishPage = 1;
+  renderWishesListOnly();
+}
+
+function setWishView(v) {
+  wishView = v;
+  renderWishesListOnly();
+}
+
+function setWishPage(p) {
+  wishPage = Math.max(1, p);
+  renderWishesListOnly();
+  document.querySelector('.wish-history-shell')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function onWishSearch(val) {
+  wishQuery = val;
+  wishPage = 1;
+  renderWishesListOnly();
+}
+
+async function doFetchWishes() {
+  if (wishFetching) return;
+  wishFetching = true;
+  wishProgressText = 'Загрузка...';
+  renderWishes();
+  try {
+    const added = await invoke('fetch_wishes_from_game');
+    showToast(added > 0 ? `Загружено новых молитв: ${added}` : 'Новых молитв не найдено (история актуальна)', 'ok');
+    lastJson.wishes = null;
+    await loadPageData('wishes', true);
+  } catch (e) {
+    showToast(String(e), 'bad');
+  } finally {
+    wishFetching = false;
+    wishProgressText = '';
+    if (currentPage === 'wishes') renderWishes();
+  }
+}
+
+async function doImportWishes() {
+  try {
+    const added = await invoke('import_wishes_file');
+    if (added > 0) {
+      showToast(`Импортировано новых молитв: ${added}`, 'ok');
+      lastJson.wishes = null;
+      await loadPageData('wishes', true);
+    } else {
+      showToast('Новых записей для импорта не найдено', 'info');
+    }
+  } catch (e) {
+    showToast('Ошибка импорта: ' + e, 'bad');
+  }
+}
+
+async function doExportWishes() {
+  try {
+    const path = await invoke('export_wishes_file');
+    if (path) showToast('Экспортировано в UIGF v4: ' + path, 'ok');
+  } catch (e) {
+    showToast('Ошибка экспорта: ' + e, 'bad');
+  }
+}
+
+function cleanBannerTitle(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const mRu = s.match(/«([^»]+)»/);
+  if (mRu && mRu[1].trim()) return mRu[1].trim();
+  const mEn = s.match(/[""]([^""]+)[""]/);
+  if (mEn && mEn[1].trim()) return mEn[1].trim();
+  let t = s
+    .replace(/^(?:Молитва\s+события\s+(?:персонажа|оружия)\s*\d*|Молитва\s+события|Молитва\s+хроник|Молитва|Character\s+Event\s+Wish(?:-\d+)?|Weapon\s+Event\s+Wish|Chronicled\s+Wish|Event\s+Wish|Wish)\s*[:\-—–]?\s*/i, '')
+    .split(/\s+[—–-]\s+|\s*:\s*/)[0]
+    .replace(/\s+Banner$/i, '')
+    .trim();
+  return t || s;
+}
+
+function getVisibleWishBanners() {
+  if (!wishesData || !wishesData.banners) return [];
+  return wishesData.banners.filter(b => b.total_pulls > 0);
+}
+
+function getActiveWishBanner() {
+  const vis = getVisibleWishBanners();
+  if (!vis.length) return null;
+  const hit = vis.find(b => b.bucket === wishBucket);
+  if (hit) return hit;
+  wishBucket = vis[0].bucket;
+  return vis[0];
+}
+
+function renderWishesListOnly() {
+  const b = getActiveWishBanner();
+  const wrap = document.getElementById('wishListWrap');
+  const pagerEl = document.getElementById('wishPagerTop');
+  if (!b || !wrap) return;
+
+  // Sync toolbar active states
+  document.querySelectorAll('.wish-star-pill[data-star]').forEach(btn => {
+    btn.classList.toggle('active', wishStars.has(Number(btn.dataset.star)));
+  });
+  const sortBtn = document.getElementById('wishSortBtn');
+  if (sortBtn) {
+    sortBtn.innerHTML = wishSort === 'newest'
+      ? `Новые <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg>`
+      : `Старые <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`;
+  }
+  document.querySelectorAll('.wish-view-btn[data-view]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.view === wishView);
+  });
+
+  const q = normSearch(wishQuery.trim());
+  let list = b.pulls.filter(p => wishStars.has(p.rank) && (!q || normSearch(p.name).includes(q)));
+  if (wishSort === 'newest') list = list.slice().reverse();
+
+  const total = list.length;
+
+  // Render count header (no pagination — all matching wishes shown on one page)
+  if (pagerEl) {
+    const word = (() => {
+      const n100 = total % 100;
+      const n10 = total % 10;
+      if (n100 >= 11 && n100 <= 19) return 'молитв';
+      if (n10 === 1) return 'молитва';
+      if (n10 >= 2 && n10 <= 4) return 'молитвы';
+      return 'молитв';
+    })();
+    pagerEl.innerHTML = `<div class="wish-pager-info">Показано <strong>${grouped(total)}</strong> ${word}</div>`;
+  }
+
+  if (!list.length) {
+    wrap.innerHTML = `
+      <div class="wish-empty">
+        <div style="font-size:14px;font-weight:600;color:var(--text-2);">${b.total_pulls === 0 ? 'История молитв для этого баннера пуста' : 'Нет молитв по выбранным фильтрам'}</div>
+        <div class="sub">${b.total_pulls === 0
+          ? 'Откройте «Историю молитв» в Genshin Impact и нажмите «Загрузить из игры», либо импортируйте файл UIGF JSON.'
+          : 'Попробуйте включить другие звёздности или очистить поиск.'}</div>
+      </div>`;
+    return;
+  }
+
+  if (wishView === 'grid') {
+    wrap.innerHTML = `<div class="wish-grid">${list.map(p => {
+      const rankCls = `wish-r${p.rank}`;
+      const toneCls = p.rank === 5 ? p.pity_tone : `r${p.rank}`;
+      const outShort = p.rank === 5 ? wishOutcomeShort(p.outcome) : '';
+      const tip = [
+        `${p.name} (${p.rank}★)`,
+        `Пити: ${p.pity}`,
+        `Крутка: #${p.pull_num}`,
+        p.rank === 5 && p.outcome && p.outcome !== 'standard' ? wishOutcomeLabel(p.outcome) : '',
+        p.time,
+      ].filter(Boolean).join('\n');
+      const img = p.icon
+        ? `<img class="wish-card-img" src="${iconUrl(p.icon)}" loading="lazy" alt="${esc(p.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" /><div class="wish-card-fallback" style="display:none;">${esc(p.name)}</div>`
+        : `<div class="wish-card-fallback">${esc(p.name)}</div>`;
+      return `
+        <div class="wish-card ${rankCls} ${p.rank === 5 ? p.pity_tone : ''}" title="${esc(tip)}">
+          ${img}
+          <span class="wish-card-pity ${toneCls}">${p.pity}</span>
+          ${outShort ? `<span class="wish-card-out ${p.outcome}">${outShort}</span>` : ''}
+          <span class="wish-card-num">#${p.pull_num}</span>
+        </div>`;
+    }).join('')}</div>`;
+  } else {
+    wrap.innerHTML = `
+      <div class="wish-table-wrap">
+        <table class="wish-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Предмет</th>
+              <th>Редкость</th>
+              <th>Пити</th>
+              <th>50/50 / Гарант</th>
+              <th>Дата и время</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${list.map(p => {
+              const pTone = p.rank === 5 ? p.pity_tone : 'neutral';
+              const outHtml = (p.rank === 5 && p.outcome && p.outcome !== 'standard')
+                ? `<span class="wish-out-badge ${p.outcome}">${wishOutcomeLabel(p.outcome)}</span>`
+                : `<span style="color:var(--text-3);">—</span>`;
+              const starCol = p.rank === 5 ? 'var(--gold)' : p.rank === 4 ? '#c084fc' : '#60a5fa';
+              return `
+                <tr>
+                  <td style="font-family:var(--font-mono);color:var(--text-3);">#${p.pull_num}</td>
+                  <td>
+                    <div class="wish-item-cell">
+                      ${p.icon ? `<img class="wish-item-ico" src="${iconUrl(p.icon)}" loading="lazy" alt="" onerror="this.style.display='none'" />` : ''}
+                      <span class="wish-item-name wish-r${p.rank}">${esc(p.name)}</span>
+                    </div>
+                  </td>
+                  <td style="font-family:var(--font-mono);font-weight:700;color:${starCol};">${p.rank}★</td>
+                  <td><span class="wish-pity-tag ${pTone}">${p.pity}</span></td>
+                  <td>${outHtml}</td>
+                  <td style="font-family:var(--font-mono);font-size:12px;color:var(--text-2);white-space:nowrap;">${esc(p.time)}</td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>`;
+  }
+}
+
+function renderWishes() {
+  const root = document.getElementById('page-wishes');
+  if (!root || !wishesData) return;
+  const visibleBanners = getVisibleWishBanners();
+  const b = getActiveWishBanner();
+
+  // Active banners strip with clean image on top and short title + live countdown below
+  const activeHtml = (wishesData.active_banners && wishesData.active_banners.length)
+    ? `<div class="wish-banners-grid">${wishesData.active_banners.map(ab => {
+        const { text, urgent } = fmtWishCountdown(ab.end);
+        const shortTitle = cleanBannerTitle(ab.title);
+        return `
+          <div class="wish-banner-card" title="${esc(ab.title)}">
+            ${ab.banner ? `<div class="wish-banner-media"><img class="wish-banner-img" src="${esc(ab.banner)}" loading="lazy" alt="${esc(shortTitle)}" /></div>` : ''}
+            <div class="wish-banner-foot">
+              <div class="wish-banner-title">${esc(shortTitle)}</div>
+              <div class="wish-banner-timer ${urgent ? 'urgent' : ''}" data-end="${ab.end}">
+                <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+                <span class="wbt-val">${text}</span>
+              </div>
+            </div>
+          </div>`;
+      }).join('')}</div>`
+    : '';
+
+  if (!b) {
+    root.innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1>Молитвы</h1>
+          <div class="sub">Всего молитв: <strong style="color:var(--text-1);font-family:var(--font-mono);">${grouped(wishesData.total_pulls || 0)}</strong></div>
+        </div>
+        <div class="wish-head-actions">
+          <button class="btn btn-primary btn-sm" id="wishFetchBtn" ${wishFetching ? 'disabled' : ''} onclick="doFetchWishes()" title="${wishesData.wish_url_ready ? 'URL истории молитв найден в игре' : 'Откройте «Историю молитв» в игре, чтобы Aaru перехватила URL'}">
+            <span class="wish-url-dot ${wishesData.wish_url_ready ? 'ready' : ''}"></span>
+            ${wishFetching ? esc(wishProgressText || 'Загрузка...') : 'Загрузить из игры'}
+          </button>
+          <button class="btn btn-sm" onclick="doImportWishes()" title="Импорт истории из UIGF v2/v3/v4 JSON">
+            <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Импорт
+          </button>
+        </div>
+      </div>
+      ${activeHtml}
+      <div class="wish-history-shell">
+        <div class="wish-empty">
+          <div style="font-size:15px;font-weight:600;color:var(--text-1);">История молитв пока пуста</div>
+          <div class="sub">Откройте «Историю молитв» в Genshin Impact и нажмите «Загрузить из игры», либо импортируйте файл UIGF JSON (Paimon.moe, StarDB и др.).</div>
+        </div>
+      </div>`;
+    ensureWishTimer();
+    return;
+  }
+
+  // Only show banners that have at least 1 pull
+  const bucketsHtml = `<div class="wish-buckets">${visibleBanners.map(bk => {
+    const pct = Math.min(100, Math.round((bk.current_pity_5 / bk.hard_pity) * 100));
+    const fillCol = bk.current_pity_5 >= bk.soft_pity ? '#f87171' : bk.current_pity_5 >= Math.floor(bk.soft_pity * 0.55) ? '#f5c542' : '#34d399';
+    const guarHtml = bk.bucket === '301'
+      ? (bk.guaranteed_next ? `<span class="wish-guar-pill guar">100% Гарант</span>` : `<span class="wish-guar-pill fifty">50/50</span>`)
+      : '';
+    return `
+      <button class="wish-bucket ${bk.bucket === b.bucket ? 'active' : ''}" onclick="setWishBucket('${bk.bucket}')">
+        <div class="wish-bucket-top">
+          <span class="wish-bucket-name">${esc(bk.title)}</span>
+          <span class="wish-bucket-total">${grouped(bk.total_pulls)} кр.</span>
+        </div>
+        <div class="wish-bucket-pity">
+          <div>
+            <span class="wish-pity-num">${bk.current_pity_5}</span>
+            <span class="wish-pity-sub">/ ${bk.hard_pity} · 4★ ${bk.current_pity_4}/10</span>
+          </div>
+          ${guarHtml}
+        </div>
+        <div class="wish-pity-bar"><div class="wish-pity-fill" style="width:${pct}%;background:${fillCol};"></div></div>
+      </button>`;
+  }).join('')}</div>`;
+
+  // 6 Analytics Metrics (5 KPI cards + 6th Histogram card)
+  const has5 = b.count_5 > 0;
+  const medTone = !has5 ? '' : b.median_pity <= b.soft_pity * 0.65 ? 'good' : b.median_pity < b.soft_pity ? 'mid' : 'bad';
+  const wrTone = b.win_rate_5050 == null ? '' : b.win_rate_5050 >= 55 ? 'good' : b.win_rate_5050 >= 45 ? 'mid' : 'bad';
+  const luckTone = b.luck_pity_pct == null ? '' : b.luck_pity_pct <= 35 ? 'good' : b.luck_pity_pct <= 65 ? 'mid' : 'bad';
+  const streakText = b.streak_5050 > 0 ? `Серия побед: +${b.streak_5050}` : b.streak_5050 < 0 ? `Серия поражений: ${b.streak_5050}` : 'Нет серии';
+
+  const card2 = b.bucket === '301'
+    ? `<div class="wish-kpi" title="Реальная средняя стоимость одного ивентового 5★ с учётом проигрышей 50/50">
+        <div class="wish-kpi-label">Цена ивентового 5★</div>
+        <div class="wish-kpi-val">${b.limited_count > 0 ? b.avg_limited_cost.toFixed(1) : '—'}</div>
+        <div class="wish-kpi-sub">${b.limited_count > 0 ? `${grouped(Math.round(b.avg_limited_cost * 160))} примог. · ${b.limited_count} шт.` : 'Нет ивентовых 5★'}</div>
+      </div>`
+    : `<div class="wish-kpi" title="Количество выпавших 5★ предметов на баннере">
+        <div class="wish-kpi-label">Всего 5★</div>
+        <div class="wish-kpi-val" style="color:var(--gold);">${b.count_5}</div>
+        <div class="wish-kpi-sub">${b.total_pulls > 0 ? ((b.count_5 * 100) / b.total_pulls).toFixed(2) + '% шанс · ' + grouped(b.total_pulls * 160) + ' примог.' : 'Нет круток'}</div>
+      </div>`;
+
+  const card3 = b.bucket === '301'
+    ? `<div class="wish-kpi" title="Процент побед 50/50 без учёта гарантированных выпадений">
+        <div class="wish-kpi-label">Победы 50/50</div>
+        <div class="wish-kpi-val ${wrTone}">${b.win_rate_5050 != null ? b.win_rate_5050.toFixed(1) + '%' : '—'}</div>
+        <div class="wish-kpi-sub">${(b.win_5050 + b.loss_5050) > 0 ? `${b.win_5050}W / ${b.loss_5050}L · ${streakText}` : 'Нет розыгрышей 50/50'}</div>
+      </div>`
+    : `<div class="wish-kpi" title="Суммарное количество выпавших 4★ предметов">
+        <div class="wish-kpi-label">Всего 4★</div>
+        <div class="wish-kpi-val" style="color:#c084fc;">${b.count_4}</div>
+        <div class="wish-kpi-sub">${b.total_pulls > 0 ? ((b.count_4 * 100) / b.total_pulls).toFixed(1) + '% от всех круток' : 'Нет круток'}</div>
+      </div>`;
+
+  const metricsHtml = `
+    <div class="wish-metrics-wrap">
+      <div class="wish-kpi" title="Медиана пити 5★ не искажается единичными ранними выпадениями">
+        <div class="wish-kpi-label">Медиана пити 5★</div>
+        <div class="wish-kpi-val ${medTone}">${has5 ? b.median_pity.toFixed(1) : '—'}</div>
+        <div class="wish-kpi-sub">${has5 ? `Среднее: ${b.mean_pity.toFixed(1)} · ${b.count_5} шт.` : 'Нет 5★ выпадений'}</div>
+      </div>
+      ${card2}
+      ${card3}
+      <div class="wish-kpi" title="Доля 5★, выпавших раньше мягкого гаранта (< ${b.soft_pity})">
+        <div class="wish-kpi-label">Ранние 5★ (&lt; ${b.soft_pity})</div>
+        <div class="wish-kpi-val ${has5 && b.early_rate >= 40 ? 'good' : ''}">${has5 ? b.early_rate.toFixed(1) + '%' : '—'}</div>
+        <div class="wish-kpi-sub">${has5 ? `${b.early_count} из ${b.count_5} до софт-пити` : 'Нет 5★ выпадений'}</div>
+      </div>
+      <div class="wish-kpi" title="Перцентиль удачи относительно теоретического распределения игроков">
+        <div class="wish-kpi-label">Индекс удачи</div>
+        <div class="wish-kpi-val ${luckTone}">${b.luck_pity_pct != null ? 'Топ ' + b.luck_pity_pct.toFixed(1) + '%' : '—'}</div>
+        <div class="wish-kpi-sub">${b.luck_5050_pct != null ? `50/50: Топ ${b.luck_5050_pct.toFixed(1)}%` : (b.luck_pity_pct != null ? 'По среднему пити 5★' : 'Нужно ≥ 3 выпадений 5★')}</div>
+      </div>
+    </div>`;
+
+  // 6th metric: Pity Distribution Histogram
+  const maxHist = Math.max(1, ...b.histogram.map(x => x.count));
+  const histHtml = `
+    <div class="wish-hist-card">
+      <div class="wish-hist-hd">
+        <span class="kicker" style="margin:0;">Распределение пити 5★</span>
+        <span class="sub" style="font-family:var(--font-mono);">Софт-пити: ${b.soft_pity} · Хард-пити: ${b.hard_pity}</span>
+      </div>
+      <div class="wish-hist-bars">
+        ${b.histogram.map(h => {
+          const pct = h.count > 0 ? Math.max(8, Math.round((h.count / maxHist) * 100)) : 0;
+          return `
+            <div class="wish-hist-col" title="${h.label}: ${h.count} шт.">
+              <span class="wish-hist-cnt">${h.count || ''}</span>
+              <div class="wish-hist-track">
+                ${h.count > 0 ? `<div class="wish-hist-bar ${h.tone}" style="height:${pct}%;"></div>` : ''}
+              </div>
+              <span class="wish-hist-lbl">${h.label}</span>
+            </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+
+  root.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1>Молитвы</h1>
+        <div class="sub">Всего молитв: <strong style="color:var(--text-1);font-family:var(--font-mono);">${grouped(wishesData.total_pulls || 0)}</strong></div>
+      </div>
+      <div class="wish-head-actions">
+        <button class="btn btn-primary btn-sm" id="wishFetchBtn" ${wishFetching ? 'disabled' : ''} onclick="doFetchWishes()" title="${wishesData.wish_url_ready ? 'URL истории молитв найден в игре' : 'Откройте «Историю молитв» в игре, чтобы Aaru перехватила URL'}">
+          <span class="wish-url-dot ${wishesData.wish_url_ready ? 'ready' : ''}"></span>
+          ${wishFetching ? esc(wishProgressText || 'Загрузка...') : 'Загрузить из игры'}
+        </button>
+        <button class="btn btn-sm" onclick="doImportWishes()" title="Импорт истории из UIGF v2/v3/v4 JSON (Paimon.moe, StarDB и др.)">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Импорт
+        </button>
+        <button class="btn btn-sm" onclick="doExportWishes()" title="Экспорт в формат UIGF v4.0 JSON">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          Экспорт
+        </button>
+      </div>
+    </div>
+
+    ${activeHtml}
+    ${bucketsHtml}
+    ${metricsHtml}
+    ${histHtml}
+
+    <div class="wish-history-shell">
+      <div class="wish-history-sticky">
+        <div class="wish-pager-row" id="wishPagerTop"></div>
+        <div class="wish-search-row">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input class="wish-search-input" id="wishSearchInput" placeholder="Поиск по названию..." value="${esc(wishQuery)}" oninput="onWishSearch(this.value)" />
+        </div>
+        <div class="wish-toolbar">
+          <div class="wish-toolbar-title">
+            <svg class="ico ico-sm" style="color:#c084fc;" viewBox="0 0 24 24"><path d="M12 2.5 14.6 9.4 21.5 12 14.6 14.6 12 21.5 9.4 14.6 2.5 12 9.4 9.4 12 2.5Z"/></svg>
+            <span>История молитв</span>
+          </div>
+          <div class="wish-toolbar-right">
+            <button class="wish-star-pill s3" data-star="3" onclick="toggleWishStar(3)">★ 3</button>
+            <button class="wish-star-pill s4" data-star="4" onclick="toggleWishStar(4)">★ 4</button>
+            <button class="wish-star-pill s5" data-star="5" onclick="toggleWishStar(5)">★ 5</button>
+            <button class="btn btn-sm" id="wishSortBtn" onclick="toggleWishSort()"></button>
+            <div class="wish-view-toggle">
+              <button class="wish-view-btn" data-view="table" onclick="setWishView('table')" title="Список">
+                <svg class="ico ico-sm" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+              </button>
+              <button class="wish-view-btn" data-view="grid" onclick="setWishView('grid')" title="Сетка">
+                <svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="wishListWrap"></div>
+    </div>
+  `;
+
+  renderWishesListOnly();
+  ensureWishTimer();
+}
+
 // ==================== COMMAND PALETTE (Global Search) ====================
 let cmdItems = [];
 let cmdSelIdx = 0;
@@ -4063,7 +4994,7 @@ async function ensureCmdSearchData() {
 }
 
 function renderCmdList() {
-  const q = (document.getElementById('cmdInput')?.value || '').trim().toLowerCase();
+  const q = normSearch((document.getElementById('cmdInput')?.value || '').trim());
   const out = [];
 
   const navs = [
@@ -4074,6 +5005,7 @@ function renderCmdList() {
     { label: 'Материалы — компактная сетка', tag: 'Раздел', fn: () => setPage('materials') },
     { label: 'Планировщик прокачки', tag: 'Раздел', fn: () => setPage('planner') },
     { label: 'Достижения', tag: 'Раздел', fn: () => setPage('achievements') },
+    { label: 'Молитвы — баннеры, история и аналитика', tag: 'Раздел', fn: () => setPage('wishes') },
     { label: 'Карта и метки', tag: 'Раздел', fn: () => setPage('map') },
     { label: 'События и баннеры', tag: 'Раздел', fn: () => setPage('events') },
     { label: 'Настройки Aaru', tag: 'Раздел', fn: () => openSettings('general') },
@@ -4085,7 +5017,7 @@ function renderCmdList() {
     // 1. Owned characters
     if (charsData) {
       for (const c of charsData.owned) {
-        if (c.name.toLowerCase().includes(q) || c.name_en.toLowerCase().includes(q)) {
+        if (normSearch(c.name).includes(q) || normSearch(c.name_en).includes(q)) {
           out.push({
             label: c.name,
             sub: `Ур. ${c.level} · C${c.constellation} · ${c.element}`,
@@ -4103,7 +5035,7 @@ function renderCmdList() {
       let wCount = 0;
       for (const w of charsData.weapons) {
         if (wCount >= 12) break;
-        if (w.name.toLowerCase().includes(q)) {
+        if (normSearch(w.name).includes(q)) {
           wCount++;
           out.push({
             label: w.name,
@@ -4120,7 +5052,7 @@ function renderCmdList() {
       }
       // 3. Upcoming characters & weapons
       for (const c of charsData.upcoming_characters) {
-        if (c.name.toLowerCase().includes(q) || c.name_en.toLowerCase().includes(q)) {
+        if (normSearch(c.name).includes(q) || normSearch(c.name_en).includes(q)) {
           out.push({
             label: c.name,
             sub: `${c.element} · ${c.weapon_type}`,
@@ -4135,7 +5067,7 @@ function renderCmdList() {
         }
       }
       for (const w of charsData.upcoming_weapons) {
-        if (w.name.toLowerCase().includes(q)) {
+        if (normSearch(w.name).includes(q)) {
           out.push({
             label: w.name,
             sub: `${w.weapon_type} · ${w.rarity}★`,
@@ -4156,7 +5088,7 @@ function renderCmdList() {
       let mCount = 0;
       for (const m of matsData.items) {
         if (mCount >= 12) break;
-        if (m.name.toLowerCase().includes(q) || (m.category && m.category.toLowerCase().includes(q))) {
+        if (normSearch(m.name).includes(q) || (m.category && normSearch(m.category).includes(q))) {
           mCount++;
           out.push({
             label: m.name,
@@ -4177,7 +5109,7 @@ function renderCmdList() {
       outer: for (const cat of achData.categories) {
         for (const a of cat.items) {
           if (aCount >= 15) break outer;
-          if (a.name.toLowerCase().includes(q) || a.desc.toLowerCase().includes(q)) {
+          if (normSearch(a.name).includes(q) || normSearch(a.desc).includes(q)) {
             aCount++;
             out.push({
               label: a.name,
@@ -4202,7 +5134,7 @@ function renderCmdList() {
       let eCount = 0;
       for (const ev of eventsData.events) {
         if (eCount >= 5) break;
-        if (ev.title.toLowerCase().includes(q)) {
+        if (normSearch(ev.title).includes(q)) {
           eCount++;
           out.push({
             label: ev.title,
@@ -4217,7 +5149,7 @@ function renderCmdList() {
 
     // 7. Matching navigation sections
     for (const n of navs) {
-      if (n.label.toLowerCase().includes(q)) out.push(n);
+      if (normSearch(n.label).includes(q)) out.push(n);
     }
   }
 
@@ -4339,8 +5271,19 @@ document.addEventListener('keydown', e => {
   await listen('aaru://tile-progress', (ev) => {
     updateTileDownloadBar(ev.payload);
   });
+  await listen('aaru://wish-progress', (ev) => {
+    if (Array.isArray(ev.payload)) {
+      wishProgressText = `${ev.payload[0]}: ${ev.payload[1]}`;
+      const btn = document.getElementById('wishFetchBtn');
+      if (btn && wishFetching) btn.textContent = wishProgressText;
+    }
+  });
   await listen('aaru://updated', () => {
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => { refreshAll(false); }, 250);
+  });
+  await listen('aaru://toast', (ev) => {
+    if (Array.isArray(ev.payload)) showToast(ev.payload[0], ev.payload[1] || 'info');
+    else if (ev.payload) showToast(String(ev.payload), 'info');
   });
 })();

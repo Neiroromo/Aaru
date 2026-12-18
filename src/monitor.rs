@@ -411,6 +411,8 @@ impl Monitor {
     /// that data is of it.
     fn learned_uid(&mut self, uid: u32) {
         self.session_uid = Some(uid);
+        save_session_key_uid(uid);
+        self.app_state.update_progress(|progress| progress.key_uid = Some(uid));
         self.record(format!("player id {uid} (found next to the name)"));
         // What is loaded is of another account: it is dropped, not stored under this one.
         let other_account = self.active_uid.is_some_and(|active| active != uid);
@@ -866,6 +868,13 @@ impl Monitor {
             self.session_key_changed = false;
             if let Some(key) = self.sniffer.session_key() {
                 save_session_key(key);
+                if let Some(uid) = self.session_uid {
+                    save_session_key_uid(uid);
+                    self.app_state.update_progress(|progress| progress.key_uid = Some(uid));
+                } else {
+                    clear_session_key_uid();
+                    self.app_state.update_progress(|progress| progress.key_uid = None);
+                }
             }
             // And when the game's generator was seeded: the key of the next connection of
             // this game session (after the teapot, co-op ...) is found from it.
@@ -1482,6 +1491,33 @@ const EXTRA_MARKS: bool = false;
 
 fn session_key_path() -> Option<std::path::PathBuf> {
     crate::storage_dir(crate::APP_ID).map(|dir| dir.join("session_key.bin"))
+}
+
+fn session_key_uid_path() -> Option<std::path::PathBuf> {
+    crate::storage_dir(crate::APP_ID).map(|dir| dir.join("session_key_uid.txt"))
+}
+
+pub(crate) fn load_session_key_uid() -> Option<u32> {
+    std::fs::read_to_string(session_key_uid_path()?)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn save_session_key_uid(uid: u32) {
+    if let Some(path) = session_key_uid_path() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, uid.to_string());
+    }
+}
+
+fn clear_session_key_uid() {
+    if let Some(path) = session_key_uid_path() {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn client_seed_path() -> Option<std::path::PathBuf> {
