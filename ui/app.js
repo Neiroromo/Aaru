@@ -5465,6 +5465,25 @@ document.addEventListener('keydown', e => {
   }
 });
 
+function openCloseConfirmModal() {
+  document.getElementById('launchModalBody').innerHTML = `
+    <div class="modal-hd">
+      <strong>Закрыть Aaru?</strong>
+      <button class="btn btn-ghost btn-sm btn-icon" onclick="closeModals()">✕</button>
+    </div>
+    <div class="modal-bd">
+      <div style="font-size:13px;line-height:1.5;color:var(--text-2);">
+        Сворачивание в трей при закрытии отключено. Если выйти сейчас, захват данных из игры, автоотметки и игровые оверлеи будут остановлены.
+      </div>
+    </div>
+    <div class="modal-ft">
+      <button class="btn btn-sm" onclick="closeModals()">Отмена</button>
+      <button class="btn btn-sm" onclick="closeModals();getCurrentWindow().hide()">Свернуть в трей</button>
+      <button class="btn btn-danger btn-sm" onclick="closeModals();invoke('quit_app')">Закрыть Aaru</button>
+    </div>`;
+  openModal('modal-launch');
+}
+
 (async () => {
   await refreshAll(true);
   try {
@@ -5488,5 +5507,8 @@ document.addEventListener('keydown', e => {
   await listen('aaru://toast', (ev) => {
     if (Array.isArray(ev.payload)) showToast(ev.payload[0], ev.payload[1] || 'info');
     else if (ev.payload) showToast(String(ev.payload), 'info');
+  });
+  await listen('aaru://confirm-close', () => {
+    openCloseConfirmModal();
   });
 })();

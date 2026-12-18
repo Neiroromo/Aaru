@@ -4488,6 +4488,14 @@ fn restart_for_update(
     Ok(())
 }
 
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle, backend: tauri::State<'_, Arc<Backend>>) {
+    backend
+        .quitting
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    app.exit(0);
+}
+
 /// Finds a live `ui/` directory on disk so UI edits take effect on reload (F5 / Ctrl+R)
 /// without rebuilding Rust. Returns `None` when distributed standalone, falling back to
 /// the embedded assets compiled into the binary.
@@ -4955,11 +4963,56 @@ fn set_map_overlay_clickthrough(app: tauri::AppHandle, locked: bool) {
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
-    }
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let win = app_handle.get_webview_window("main").or_else(|| {
+            // Recreate main window if it was ever destroyed while tray/HUD remained alive.
+            let url = if find_disk_ui_dir().is_some() {
+                tauri::WebviewUrl::External("http://aaru-ui.localhost/index.html".parse().ok()?)
+            } else {
+                tauri::WebviewUrl::App("index.html".into())
+            };
+            let mut b = tauri::WebviewWindowBuilder::new(&app_handle, "main", url)
+                .title("Aaru")
+                .inner_size(1320.0, 840.0)
+                .min_inner_size(860.0, 560.0)
+                .decorations(false)
+                .resizable(true)
+                .center();
+            if let Ok(icon) =
+                tauri::image::Image::from_bytes(include_bytes!("../assets/icon-256.png"))
+            {
+                b = b.icon(icon).unwrap_or_else(|_| {
+                    tauri::WebviewWindowBuilder::new(&app_handle, "main", tauri::WebviewUrl::App("index.html".into()))
+                });
+            }
+            b.build().ok()
+        });
+        if let Some(win) = win {
+            let _ = win.show();
+            let _ = win.unminimize();
+            #[cfg(windows)]
+            if let Ok(hwnd) = win.hwnd() {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    BringWindowToTop, IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+                    ShowWindow,
+                };
+                unsafe {
+                    if IsIconic(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    } else {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                    }
+                    let _ = BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            }
+            // Brief topmost toggle bypasses Windows foreground focus lock when restoring from tray.
+            let _ = win.set_always_on_top(true);
+            let _ = win.set_always_on_top(false);
+            let _ = win.set_focus();
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -5568,7 +5621,7 @@ pub fn run(
                 }
             }
 
-            // 1. Window & System Tray Icon & Menu (only Открыть Aaru and Закрыть Aaru; LMB does nothing)
+            // 1. Window & System Tray Icon & Menu (Открыть Aaru, Закрыть Aaru; double-click LMB opens window)
             if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../assets/icon-256.png")) {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.set_icon(icon.clone());
@@ -5582,6 +5635,15 @@ pub fn run(
                     .tooltip("Aaru")
                     .menu(&menu)
                     .show_menu_on_left_click(false)
+                    .on_tray_icon_event(|tray, event| {
+                        if let tauri::tray::TrayIconEvent::DoubleClick {
+                            button: tauri::tray::MouseButton::Left,
+                            ..
+                        } = event
+                        {
+                            show_main_window(tray.app_handle());
+                        }
+                    })
                     .on_menu_event(move |app, ev| match ev.id().as_ref() {
                         "open" => show_main_window(app),
                         "quit" => {
@@ -5872,6 +5934,12 @@ pub fn run(
                 if !quitting && to_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                } else if !quitting {
+                    // Close-to-tray is disabled: ask for confirmation before exiting the app.
+                    api.prevent_close();
+                    let _ = window.emit("aaru://confirm-close", ());
+                } else {
+                    window.app_handle().exit(0);
                 }
             }
         })
@@ -5932,6 +6000,7 @@ pub fn run(
             check_for_updates,
             install_update,
             restart_for_update,
+            quit_app,
             open_hoyolab_login,
             save_hoyolab_cookies,
             set_auto_checkin,
