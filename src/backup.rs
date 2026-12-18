@@ -150,7 +150,7 @@ pub struct Roots {
 impl Roots {
     /// The folders as the program has them.
     pub fn current() -> Result<Self> {
-        let data = eframe::storage_dir(crate::APP_ID).context("the data folder was not found")?;
+        let data = crate::storage_dir(crate::APP_ID).context("the data folder was not found")?;
         Ok(Self { profiles: crate::profiles::profiles_dir()?, data })
     }
 
@@ -219,7 +219,7 @@ pub struct PortableSettings {
     pub hide_launcher: Option<bool>,
     pub language: Option<crate::achievement_data::Language>,
     /// The overlay of the map (without the places and sizes of its windows).
-    pub overlay: Option<crate::map_overlay::MapOverlaySettings>,
+    pub overlay: Option<Value>,
     /// The marks of the achievement tracker, of each account.
     pub achievements: BTreeMap<u32, BTreeSet<u32>>,
 }
@@ -342,11 +342,10 @@ pub fn export(roots: &Roots, choice: &Choice, settings: Option<&PortableSettings
 fn portable_for(settings: &PortableSettings, accounts: &BTreeSet<u32>) -> PortableSettings {
     let mut settings = settings.clone();
     settings.achievements.retain(|uid, _| accounts.contains(uid));
-    if let Some(overlay) = &mut settings.overlay {
-        let usual = crate::map_overlay::MapOverlaySettings::default();
-        overlay.pos = None;
-        overlay.nearby_pos = None;
-        overlay.size = usual.size;
+    if let Some(Value::Object(map)) = &mut settings.overlay {
+        map.remove("pos");
+        map.remove("nearby_pos");
+        map.remove("size");
     }
     settings
 }

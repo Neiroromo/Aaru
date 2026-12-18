@@ -344,6 +344,11 @@ impl Data {
                     found.labels.push(*label);
                 }
             }
+            for label in crate::mob_drops::labels_for_item(*item) {
+                if !found.labels.contains(&label) && !self.points_of(label).is_empty() {
+                    found.labels.push(label);
+                }
+            }
             // The boss domains: the materials of the weekly bosses.
             for (point, story) in &file.story {
                 if story.drops.iter().any(|reward| reward.id == *item && *item != 0) && !found.points.contains(point) {
@@ -446,7 +451,7 @@ fn dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("IRMINSUL_MARKERS_DIR") {
         return Some(dir.into());
     }
-    eframe::storage_dir(APP_ID).map(|dir| dir.join("markers"))
+    crate::storage_dir(APP_ID).map(|dir| dir.join("markers"))
 }
 
 fn now() -> u64 {
@@ -516,7 +521,7 @@ pub fn refresh_status() -> RefreshStatus {
 
 /// Fetches the markers again if the ones there are old (or `force`), in the
 /// background.  What is fetched is kept, and used from then on.
-pub fn refresh_in_background(ctx: &egui::Context, force: bool) {
+pub fn refresh_in_background_notify(force: bool, notify: Arc<dyn Fn() + Send + Sync>) {
     let current = data();
     let old = force || now().saturating_sub(current.stamp) > MAX_AGE.as_secs();
     if !old {
@@ -532,7 +537,6 @@ pub fn refresh_in_background(ctx: &egui::Context, force: bool) {
         state.running = true;
         state.error = None;
     }
-    let ctx = ctx.clone();
     crate::spawn_named("markers-fetch", move || {
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -549,7 +553,7 @@ pub fn refresh_in_background(ctx: &egui::Context, force: bool) {
                 }
             }
         }
-        ctx.request_repaint();
+        notify();
     });
 }
 

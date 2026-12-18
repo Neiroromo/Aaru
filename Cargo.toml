@@ -1,6 +1,6 @@
 [package]
 name = "aaru"
-version = "0.6.0"
+version = "0.7.0"
 authors = ["Konkers <konkers@konkers.net>"]
 edition = "2024"
 include = ["LICENSE-APACHE", "LICENSE-MIT", "**/*.rs", "Cargo.toml", "src/data/*.json"]
@@ -21,7 +21,6 @@ tokio = { version = "1.47.1", features = [
 	"rt-multi-thread",
 ] }
 
-ab_glyph = "0.2"
 rayon = "1.10"
 anyhow = "1.0.99"
 async-trait = "0.1.92"
@@ -32,22 +31,7 @@ auto-artifactarium = { path = "vendor/auto-artifactarium" }
 base64 = "0.22.1"
 chrono = "0.4.42"
 clap = { version = "4.5.47", features = ["derive"] }
-ctrlc = "3.4.7"
-eframe = { version = "0.32", default-features = false, features = [
-	"accesskit",     # Make egui compatible with screen readers. NOTE: adds a lot of dependencies.
-	"default_fonts", # Embed the default egui fonts.
-	"glow",          # Use the glow rendering backend. Alternative: "wgpu".
-	"persistence",   # Enable restoring app state when restarting the app.
-	"wayland",       # To support Linux (and CI)
-	"x11",           # To support older Linux distributions (restores one of the default features)
-] }
-egui = "0.32"
-egui-file-dialog = "0.11.0"
-egui-notify = "0.20.0"
-egui_extras = { version = "0.32.2", features = ["image", "svg", "webp"] }
-egui_material_icons = "0.4.0"
-epaint_default_fonts = "0.32"
-env_logger = "0.11.8"
+dirs = "6"
 futures = "0.3.31"
 futures-util = "0.3.31"
 indexmap = "2.11.1"
@@ -59,9 +43,11 @@ protobuf = "3.7.1"
 regex = "1.11.2"
 image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg"] }
 reqwest = { version = "0.12.23", features = ["gzip", "stream"] }
+rfd = "0.15"
 self_update = "0.42.0"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = { version = "1.0.143", features = ["alloc"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tempfile = "3.21.0"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tokio-util = "0.7.16"
@@ -70,10 +56,10 @@ tracing-appender = "0.2.3"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter", "chrono"] }
 
 [target.'cfg(windows)'.dependencies]
-tray-icon = "0.26.1"
 pktmon = { version = "0.6.2", features = ["tokio"] }
 windows = { version = "0.61.3", features = [
 	"Win32_Foundation",
+	"Win32_Security",
 	"Win32_System_Console",
 	"Win32_System_Diagnostics_ToolHelp",
 	"Win32_System_LibraryLoader",
@@ -117,7 +103,7 @@ tokio = { version = "1.47.1", features = [
 
 reqwest = "0.12.23"
 serde_json = "1.0.143"
-winresource = "0.1.23"
+tauri-build = "2"
 
 [features]
 default = []
@@ -125,13 +111,12 @@ pcap = ["dep:pcap"]
 static-libpcap = ["pcap"]
 
 [profile.release]
-# Speed first: the heavy work is the matching of the screen to the map and the search for the
-# key, which are loops over numbers.  Whole-program optimization and one unit of code give the
-# compiler the most to work with.  `panic = "abort"` is NOT used: the decoder of the packets is
-# run under `catch_unwind` so that a bad packet resets it instead of ending the program.
-opt-level = 3
-lto = "thin"
-codegen-units = 1
+# Fast incremental release for active development (~15-25s rebuilds).
+# For final distribution, switch back to: opt-level = 3, lto = "thin", codegen-units = 1, incremental = false.
+opt-level = 2
+lto = false
+codegen-units = 16
+incremental = true
 
 # A quicker build for trying things out (`cargo build --profile fast`, about a quarter of the
 # time of `--release`): the same code, less optimized, not for what is handed out.

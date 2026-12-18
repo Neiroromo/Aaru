@@ -1448,7 +1448,7 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
 }
 
 fn log_command(command: &GameCommand) -> Result<()> {
-    let mut packet_log_path = eframe::storage_dir(APP_ID).context("Storage dir not found")?;
+    let mut packet_log_path = crate::storage_dir(APP_ID).context("Storage dir not found")?;
     packet_log_path.push("packet_log");
     fs::create_dir_all(&packet_log_path)?;
 
@@ -1481,11 +1481,11 @@ fn load_keys() -> Result<HashMap<u16, Vec<u8>>> {
 const EXTRA_MARKS: bool = false;
 
 fn session_key_path() -> Option<std::path::PathBuf> {
-    eframe::storage_dir(crate::APP_ID).map(|dir| dir.join("session_key.bin"))
+    crate::storage_dir(crate::APP_ID).map(|dir| dir.join("session_key.bin"))
 }
 
 fn client_seed_path() -> Option<std::path::PathBuf> {
-    eframe::storage_dir(crate::APP_ID).map(|dir| dir.join("session_seed.txt"))
+    crate::storage_dir(crate::APP_ID).map(|dir| dir.join("session_seed.txt"))
 }
 
 fn load_client_seed() -> Option<u64> {

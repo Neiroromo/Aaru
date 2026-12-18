@@ -1,0 +1,889 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Aaru HUD</title>
+<style>
+  :root {
+    --border-subtle: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.17);
+    --text-1: #f4f4f7;
+    --text-2: #a9adba;
+    --text-3: #6c7080;
+    --gold: #d4b472;
+    --gold-bright: #f3ca6b;
+    --ok: #4ade80;
+    --bad: #fb7185;
+    --primo: #9bd4ff;
+    --font-ui: 'Inter', 'Segoe UI', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Consolas', monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    color: var(--text-1);
+    font-family: var(--font-ui);
+    overflow: hidden;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex-shrink: 0; }
+  .dot.live { background: var(--ok); box-shadow: 0 0 8px rgba(74, 222, 128, 0.7); }
+  .dot.gold { background: var(--gold-bright); box-shadow: 0 0 8px rgba(243, 202, 107, 0.7); }
+  .dot.bad { background: var(--bad); box-shadow: 0 0 8px rgba(251, 113, 133, 0.7); }
+
+  .hud-root { position: fixed; inset: 0; pointer-events: none; }
+
+  .hud-slot { position: fixed; z-index: 20; pointer-events: none; }
+  .hud-edit-mode .hud-slot { pointer-events: auto; cursor: grab; }
+  .hud-edit-mode .hud-slot:active { cursor: grabbing; }
+  .hud-edit-mode .hud-slot > * {
+    outline: 1.5px dashed rgba(243, 202, 107, 0.78);
+    outline-offset: 3px;
+    border-radius: 13px;
+  }
+
+  /* Sync Popup */
+  .ov-sync {
+    width: 316px;
+    background: rgba(13, 14, 19, 0.9);
+    backdrop-filter: blur(20px);
+    border: 1px solid var(--border-strong);
+    border-radius: 13px;
+    padding: 12px 14px;
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.75);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .ov-sync-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .ov-sync-title { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700; }
+  .ov-sync-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .ov-step {
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    padding: 6px 4px;
+    text-align: center;
+    font-size: 10.5px;
+    color: var(--text-3);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+  .ov-step.done { border-color: rgba(74, 222, 128, 0.35); background: rgba(74, 222, 128, 0.09); color: var(--text-1); }
+  .ov-step.working { border-color: rgba(212, 180, 114, 0.45); background: rgba(212, 180, 114, 0.11); color: var(--gold-bright); }
+  .ov-bar { height: 2.5px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+  .ov-bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--gold), var(--gold-bright)); transition: width .25s ease; }
+  .ov-bar-fill.ok { background: var(--ok); }
+  .ov-bar-fill.bad { background: var(--bad); }
+
+  /* Route Mini-HUD */
+  .ov-mini-route {
+    width: 276px;
+    background: rgba(13, 14, 19, 0.86);
+    backdrop-filter: blur(18px);
+    border: 1px solid rgba(212, 180, 114, 0.4);
+    border-radius: 12px;
+    padding: 9px 12px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.68);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  /* Nearby Tracker */
+  .ov-nearby {
+    width: 272px;
+    background: rgba(13, 14, 19, 0.86);
+    backdrop-filter: blur(18px);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    padding: 9px 11px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .ov-nb-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-3);
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .ov-nb-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 1px; font-size: 12px; }
+  .ov-nb-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .ov-nb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ov-nb-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+  .ov-nb-dist { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; color: var(--text-2); }
+  .ov-nb-arrow {
+    width: 22px; height: 22px; border-radius: 50%;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border-subtle);
+    display: flex; align-items: center; justify-content: center;
+    color: var(--gold-bright);
+  }
+  .ov-nb-arrow.near { background: rgba(212, 180, 114, 0.16); border-color: rgba(212, 180, 114, 0.5); }
+  .ov-nb-arrow svg { width: 12px; height: 12px; fill: currentColor; }
+
+  /* Loot Changes */
+  .ov-changes { width: 272px; display: flex; flex-direction: column; gap: 6px; }
+  .ov-chg-row {
+    background: rgba(13, 14, 19, 0.86);
+    backdrop-filter: blur(16px);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    padding: 7px 11px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+    font-size: 12px;
+  }
+  .ov-chg-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .ov-chg-ico {
+    width: 26px; height: 26px; border-radius: 7px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border-subtle);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden; flex-shrink: 0;
+  }
+  .ov-chg-ico img { width: 22px; height: 22px; object-fit: contain; display: block; }
+  .ov-chg-ico.av img { width: 26px; height: 26px; object-fit: cover; }
+  .ov-chg-val { font-family: var(--font-mono); font-size: 12px; font-weight: 700; flex-shrink: 0; color: var(--ok); }
+  .ov-chg-val.primo { color: var(--primo); }
+  .ov-chg-val.mora { color: var(--gold-bright); }
+  .ov-chg-val.neg { color: var(--bad); }
+  .ov-chg-val.lvl { color: var(--text-1); }
+
+  /* Unified Floating Borderless & Headerless Map Overlay Panel */
+  .ov-map-panel {
+    position: fixed;
+    z-index: 15;
+    border-radius: 16px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    background: rgba(10, 12, 18, 0.88);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.82);
+    display: none;
+    pointer-events: none;
+  }
+  .ov-map-panel.open { display: block; }
+  .hud-edit-mode .ov-map-panel.open {
+    pointer-events: auto;
+    border-color: rgba(243, 202, 107, 0.85);
+    box-shadow: 0 0 0 1px rgba(243, 202, 107, 0.35), 0 24px 70px rgba(0, 0, 0, 0.85);
+  }
+  #ovMapCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+  #ovMapCanvas.dragging { cursor: grabbing; }
+
+  .ov-map-ctrl {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .14s;
+  }
+  .hud-edit-mode .ov-map-panel.open .ov-map-ctrl {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .ov-map-move {
+    position: absolute;
+    top: 10px; left: 10px; z-index: 10;
+    height: 28px; padding: 0 9px;
+    border-radius: 8px;
+    background: rgba(13, 14, 19, 0.88);
+    border: 1px solid var(--border-strong);
+    color: var(--gold-bright);
+    display: flex; align-items: center; gap: 5px;
+    cursor: move; font-size: 11px; font-weight: 600;
+  }
+  .ov-map-tr {
+    position: absolute;
+    top: 10px; right: 10px; z-index: 10;
+    display: flex; align-items: center; gap: 5px;
+    padding: 4px; border-radius: 10px;
+    background: rgba(13, 14, 19, 0.9);
+    border: 1px solid var(--border-strong);
+  }
+  .ov-btn {
+    width: 28px; height: 28px; border-radius: 7px;
+    border: 1px solid var(--border-subtle);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-2); font-size: 13px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .ov-btn:hover { background: rgba(255, 255, 255, 0.11); color: var(--text-1); }
+  .ov-btn.active { border-color: var(--gold); color: var(--gold-bright); background: rgba(212, 180, 114, 0.16); }
+  .ov-op-slider { width: 68px; accent-color: var(--gold); cursor: pointer; }
+  .ov-map-br {
+    position: absolute;
+    right: 10px; bottom: 28px; z-index: 10;
+    display: flex; flex-direction: column; gap: 4px;
+    padding: 4px; border-radius: 10px;
+    background: rgba(13, 14, 19, 0.9);
+    border: 1px solid var(--border-strong);
+  }
+  .ov-map-resize {
+    position: absolute;
+    right: 2px; bottom: 2px; z-index: 12;
+    width: 22px; height: 22px;
+    cursor: nwse-resize;
+    display: flex; align-items: center; justify-content: center;
+    color: var(--gold-bright);
+    font-size: 12px;
+  }
+  .ov-map-route-pill {
+    position: absolute;
+    left: 50%; transform: translateX(-50%); bottom: 10px; z-index: 10;
+    display: none; align-items: center; gap: 8px;
+    padding: 5px 12px; border-radius: 10px;
+    background: rgba(13, 14, 19, 0.9);
+    border: 1px solid rgba(212, 180, 114, 0.45);
+    font-size: 11.5px;
+  }
+  .ov-map-route-pill.open { display: flex; }
+
+  /* Edit Mode Floating Popup Selector Menu (shown while holding Caps Lock) */
+  .hud-edit-menu {
+    position: fixed;
+    bottom: 24px; left: 50%; transform: translateX(-50%);
+    z-index: 40;
+    display: none; align-items: center; gap: 6px;
+    padding: 8px 12px; border-radius: 14px;
+    background: rgba(13, 14, 19, 0.95);
+    backdrop-filter: blur(20px);
+    border: 1px solid rgba(243, 202, 107, 0.55);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.85);
+    pointer-events: auto;
+    flex-wrap: wrap;
+    max-width: calc(100vw - 40px);
+  }
+  .hud-edit-mode .hud-edit-menu { display: flex; }
+  .hud-em-btn {
+    border: 1px solid var(--border-strong);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-2);
+    font-family: inherit; font-size: 11.5px; font-weight: 600;
+    padding: 5px 10px; border-radius: 8px; cursor: pointer;
+    transition: all .12s;
+  }
+  .hud-em-btn:hover { background: rgba(255, 255, 255, 0.11); color: var(--text-1); }
+  .hud-em-btn.on { border-color: var(--gold-bright); background: rgba(243, 202, 107, 0.18); color: var(--text-1); }
+  .hud-em-btn.reset { border-color: rgba(251, 113, 133, 0.4); color: var(--bad); }
+  .hud-em-btn.reset:hover { background: rgba(251, 113, 133, 0.15); }
+</style>
+</head>
+<body>
+  <div class="hud-root" id="hudRoot">
+    <canvas id="hudGameMapCanvas" style="position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:5;"></canvas>
+
+    <!-- Borderless & Headerless Map Overlay Panel -->
+    <div class="ov-map-panel" id="ovMapPanel">
+      <canvas id="ovMapCanvas"></canvas>
+      <div class="ov-map-move ov-map-ctrl" id="ovMapMoveHandle" title="Перетащить окно карты">⠿ Переместить</div>
+      <div class="ov-map-tr ov-map-ctrl">
+        <input type="range" class="ov-op-slider" id="ovOpSlider" min="35" max="100" value="90" title="Прозрачность" />
+        <button class="ov-btn active" id="ovRangeBtn" title="Радиус данных сервера">◎</button>
+        <button class="ov-btn active" id="ovFollowBtn" title="Центрировать по игроку">⌖</button>
+        <button class="ov-btn" id="ovCloseBtn" title="Скрыть оверлей карты">✕</button>
+      </div>
+      <div class="ov-map-route-pill" id="ovRoutePill"></div>
+      <div class="ov-map-br ov-map-ctrl">
+        <button class="ov-btn" id="ovZoomIn">+</button>
+        <button class="ov-btn" id="ovZoomOut">−</button>
+      </div>
+      <div class="ov-map-resize ov-map-ctrl" id="ovMapResizeHandle" title="Изменить размер окна">◢</div>
+    </div>
+
+    <!-- Independently Draggable HUD Popups -->
+    <div class="hud-slot" id="hudSync" data-slot="sync"></div>
+    <div class="hud-slot" id="hudMini" data-slot="mini"></div>
+    <div class="hud-slot" id="hudNearby" data-slot="nearby"></div>
+    <div class="hud-slot" id="hudChanges" data-slot="changes"></div>
+
+    <!-- Edit Mode Popup Selector Bar (shown while holding Caps Lock) -->
+    <div class="hud-edit-menu" id="hudEditMenu"></div>
+  </div>
+
+<script>
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+function iconUrl(name) { return name ? `http://aaru-icon.localhost/${encodeURIComponent(name)}.png` : ''; }
+function miconUrl(id) { return `http://aaru-micon.localhost/${id}.webp`; }
+
+// ==================== SHARED STATE ====================
+let editMode = false;
+let lastSnap = null;
+const previewForced = { sync: false, nearby: false, changes: false, mini: false, map: false };
+
+let lastSession = 0, syncHideAt = 0, lastDoneKey = '', lastBatchId = 0;
+const activeChanges = [];
+let hudVisible = false;
+
+// ==================== SAVED POSITIONS & MAP GEOMETRY ====================
+function loadPositions() {
+  try { return JSON.parse(localStorage.getItem('aaru_hud_positions_v1') || '{}'); }
+  catch (_) { return {}; }
+}
+function savePosition(slot, left, top) {
+  const pos = loadPositions();
+  pos[slot] = { left: Math.round(left), top: Math.round(top) };
+  localStorage.setItem('aaru_hud_positions_v1', JSON.stringify(pos));
+}
+function loadMapRect() {
+  try {
+    const r = JSON.parse(localStorage.getItem('aaru_ov_map_rect_v1') || 'null');
+    if (r && r.width >= 260 && r.height >= 200) return r;
+  } catch (_) {}
+  return {
+    left: Math.max(40, Math.round((window.innerWidth - 740) / 2)),
+    top: Math.max(40, Math.round((window.innerHeight - 450) / 2)),
+    width: Math.min(740, window.innerWidth - 80),
+    height: Math.min(450, window.innerHeight - 120),
+    opacity: 90,
+  };
+}
+let mapRect = loadMapRect();
+function saveMapRect() {
+  localStorage.setItem('aaru_ov_map_rect_v1', JSON.stringify(mapRect));
+}
+
+function applyAllLayout() {
+  const pos = loadPositions();
+  const w = window.innerWidth, h = window.innerHeight;
+  const defaults = {
+    sync: { left: Math.round((w - 316) / 2), top: 18 },
+    mini: { left: 200, top: 20 },
+    nearby: { left: 22, top: Math.max(220, h - 380) },
+    changes: { left: 22, top: Math.max(380, h - 190) },
+  };
+  for (const [slot, def] of Object.entries(defaults)) {
+    const el = document.querySelector(`.hud-slot[data-slot="${slot}"]`);
+    if (!el) continue;
+    const p = pos[slot] || def;
+    el.style.left = `${Math.max(0, Math.min(w - 80, p.left))}px`;
+    el.style.top = `${Math.max(0, Math.min(h - 40, p.top))}px`;
+  }
+  const mp = document.getElementById('ovMapPanel');
+  if (mp) {
+    mp.style.left = `${Math.max(0, Math.min(w - 160, mapRect.left))}px`;
+    mp.style.top = `${Math.max(0, Math.min(h - 120, mapRect.top))}px`;
+    mp.style.width = `${Math.max(280, Math.min(w - 20, mapRect.width))}px`;
+    mp.style.height = `${Math.max(200, Math.min(h - 20, mapRect.height))}px`;
+    mp.style.opacity = String((mapRect.opacity || 90) / 100);
+    const sl = document.getElementById('ovOpSlider');
+    if (sl) sl.value = String(mapRect.opacity || 90);
+  }
+}
+applyAllLayout();
+window.addEventListener('resize', () => { applyAllLayout(); scheduleMapDraw(); });
+
+// Drag HUD slots
+document.querySelectorAll('.hud-slot').forEach(el => {
+  let dragging = false, ox = 0, oy = 0;
+  el.addEventListener('mousedown', e => {
+    if (!editMode || e.button !== 0) return;
+    e.preventDefault();
+    dragging = true;
+    const r = el.getBoundingClientRect();
+    ox = e.clientX - r.left; oy = e.clientY - r.top;
+  });
+  window.addEventListener('mousemove', e => {
+    if (!dragging) return;
+    el.style.left = `${Math.max(0, Math.min(window.innerWidth - 60, e.clientX - ox))}px`;
+    el.style.top = `${Math.max(0, Math.min(window.innerHeight - 36, e.clientY - oy))}px`;
+  });
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    savePosition(el.dataset.slot, parseFloat(el.style.left) || 0, parseFloat(el.style.top) || 0);
+  });
+});
+
+// ==================== BIG IN-GAME MAP MARKERS CANVAS ====================
+const miconImgCache = new Map();
+function getMiconImg(lid, onReady) {
+  let e = miconImgCache.get(lid);
+  if (e) return e;
+  const img = new Image();
+  e = { img, ok: false };
+  img.onload = () => { e.ok = true; onReady(); };
+  img.src = miconUrl(lid);
+  miconImgCache.set(lid, e);
+  return e;
+}
+
+let lastGmMarks = [];
+function drawBigMapMarks(marks) {
+  lastGmMarks = marks || [];
+  const canvas = document.getElementById('hudGameMapCanvas');
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cw = Math.round(window.innerWidth * dpr);
+  const ch = Math.round(window.innerHeight * dpr);
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!lastGmMarks.length) return;
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  for (const m of lastGmMarks) {
+    if (m.status === 2) continue;
+    const x = m.x / dpr, y = m.y / dpr;
+    ctx.save();
+    if (m.status === 0) ctx.globalAlpha = 0.42;
+    ctx.beginPath(); ctx.arc(x, y, 13, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(14, 16, 23, 0.88)'; ctx.fill();
+    ctx.lineWidth = m.status === 1 ? 1.9 : 1.3;
+    ctx.strokeStyle = m.status === 1 ? 'rgba(243, 202, 107, 0.96)' : 'rgba(200, 206, 220, 0.55)';
+    ctx.stroke();
+    const ico = getMiconImg(m.label, () => drawBigMapMarks(lastGmMarks));
+    if (ico.ok) ctx.drawImage(ico.img, x - 9.5, y - 9.5, 19, 19);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+// ==================== MAP OVERLAY PANEL ENGINE ====================
+let mapDef = null;
+let followPlayer = true;
+let mapCx = 0, mapCy = 0, mapScale = 0.28;
+let ovMapPoints = [];
+let lastPointsKey = '';
+let lastPointsFetchAt = 0;
+const tileCache = new Map();
+let mapRaf = null;
+
+function scheduleMapDraw() {
+  if (mapRaf != null) return;
+  mapRaf = requestAnimationFrame(() => { mapRaf = null; drawMapOverlay(); });
+}
+
+function getTile(def, lvl, tx, ty) {
+  const k = `${def.id}/${def.version}/${lvl}/${tx}/${ty}`;
+  let e = tileCache.get(k);
+  if (e) return e;
+  const img = new Image();
+  e = { img, ok: false };
+  img.onload = () => { e.ok = true; scheduleMapDraw(); };
+  img.src = `http://aaru-tile.localhost/${def.id}/${encodeURIComponent(def.version)}/${lvl}/${tx}/${ty}.webp`;
+  tileCache.set(k, e);
+  if (tileCache.size > 180) tileCache.delete(tileCache.keys().next().value);
+  return e;
+}
+
+function drawMapOverlay() {
+  const panel = document.getElementById('ovMapPanel');
+  const canvas = document.getElementById('ovMapCanvas');
+  if (!panel || !panel.classList.contains('open') || !canvas || !mapDef) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cw = Math.round(rect.width * dpr), ch = Math.round(rect.height * dpr);
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+  const ctx = canvas.getContext('2d');
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.fillStyle = '#0a0d13';
+  ctx.fillRect(0, 0, rect.width, rect.height);
+
+  const halfW = rect.width / 2, halfH = rect.height / 2;
+  const toSx = mx => halfW + (mx - mapCx) * mapScale;
+  const toSy = my => halfH + (my - mapCy) * mapScale;
+
+  // 1. Tiles
+  const lvl = Math.max(0, Math.min(mapDef.max_level, Math.floor(-Math.log2(Math.max(0.01, mapScale)))));
+  const span = 256 * (1 << lvl);
+  const maxTx = Math.ceil(mapDef.size[0] / span), maxTy = Math.ceil(mapDef.size[1] / span);
+  const sx0 = Math.max(0, Math.floor((mapCx - halfW / mapScale) / span));
+  const sx1 = Math.min(maxTx - 1, Math.floor((mapCx + halfW / mapScale) / span));
+  const sy0 = Math.max(0, Math.floor((mapCy - halfH / mapScale) / span));
+  const sy1 = Math.min(maxTy - 1, Math.floor((mapCy + halfH / mapScale) / span));
+  for (let ty = sy0; ty <= sy1; ty++) {
+    for (let tx = sx0; tx <= sx1; tx++) {
+      const e = getTile(mapDef, lvl, tx, ty);
+      if (e.ok) ctx.drawImage(e.img, toSx(tx * span), toSy(ty * span), span * mapScale + 0.6, span * mapScale + 0.6);
+    }
+  }
+
+  // 2. Active farming route
+  const r = lastSnap?.active_route;
+  if (r && r.map_id === mapDef.id && r.stage?.stops?.length) {
+    const st = r.stage;
+    if (st.teleport) {
+      const tx = toSx(mapDef.origin[0] + st.teleport.x), ty = toSy(mapDef.origin[1] + st.teleport.y);
+      const s0x = toSx(mapDef.origin[0] + st.stops[0].x), s0y = toSy(mapDef.origin[1] + st.stops[0].y);
+      ctx.save();
+      ctx.beginPath(); ctx.setLineDash([6, 5]); ctx.moveTo(tx, ty); ctx.lineTo(s0x, s0y);
+      ctx.strokeStyle = '#60a5fa'; ctx.lineWidth = 2.4; ctx.stroke();
+      ctx.restore();
+    }
+    if (st.stops.length > 1) {
+      ctx.save();
+      ctx.beginPath();
+      st.stops.forEach((s, i) => {
+        const x = toSx(mapDef.origin[0] + s.x), y = toSy(mapDef.origin[1] + s.y);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = 'rgba(10,12,18,0.8)'; ctx.lineWidth = 5; ctx.stroke();
+      ctx.strokeStyle = '#f3ca6b'; ctx.lineWidth = 2.6; ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 3. Selected map markers (3-state chest status: 2=hidden, 0=unknown/dim, 1=confirmed/crisp)
+  for (const pt of ovMapPoints) {
+    if (pt.status === 2) continue;
+    const x = toSx(mapDef.origin[0] + pt.x);
+    const y = toSy(mapDef.origin[1] + pt.y);
+    if (x < -18 || x > rect.width + 18 || y < -18 || y > rect.height + 18) continue;
+    ctx.save();
+    if (pt.status === 0) ctx.globalAlpha = 0.42;
+    ctx.beginPath(); ctx.arc(x, y, 11.5, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(14, 16, 23, 0.88)'; ctx.fill();
+    ctx.lineWidth = pt.status === 1 ? 1.75 : 1.25;
+    ctx.strokeStyle = pt.status === 1 ? 'rgba(243, 202, 107, 0.95)' : 'rgba(200, 206, 220, 0.55)';
+    ctx.stroke();
+    const ico = getMiconImg(pt.label, scheduleMapDraw);
+    if (ico.ok) ctx.drawImage(ico.img, x - 8.5, y - 8.5, 17, 17);
+    ctx.restore();
+  }
+
+  // 4. Route step badges on top
+  if (r && r.map_id === mapDef.id && r.stage?.stops?.length) {
+    ctx.save();
+    ctx.font = '800 9.5px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    r.stage.stops.forEach((s, i) => {
+      const x = toSx(mapDef.origin[0] + s.x) + 10, y = toSy(mapDef.origin[1] + s.y) - 10;
+      ctx.beginPath(); ctx.arc(x, y, 7.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#f3ca6b'; ctx.fill();
+      ctx.strokeStyle = '#0b0c12'; ctx.lineWidth = 1.3; ctx.stroke();
+      ctx.fillStyle = '#0b0c12'; ctx.fillText(String(i + 1), x, y + 0.5);
+    });
+    ctx.restore();
+  }
+
+  // 5. Server data-delivery radius + Live player arrow
+  if (lastSnap?.player && lastSnap.player.map === mapDef.id) {
+    const px = toSx(mapDef.origin[0] + lastSnap.player.at[0]);
+    const py = toSy(mapDef.origin[1] + lastSnap.player.at[1]);
+    if (lastSnap.show_range && lastSnap.player.range_px > 0) {
+      const rad = lastSnap.player.range_px * mapScale;
+      if (rad >= 8) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(px, py, rad, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+        ctx.fill();
+        ctx.lineWidth = 3.6;
+        ctx.strokeStyle = 'rgba(6, 10, 18, 0.72)';
+        ctx.stroke();
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.94)';
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.beginPath(); ctx.arc(0, 0, 15, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(96,165,250,0.22)'; ctx.fill();
+    ctx.rotate(lastSnap.player.facing || 0);
+    ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(7, 7); ctx.lineTo(0, 3.5); ctx.lineTo(-7, 7); ctx.closePath();
+    ctx.fillStyle = '#60a5fa'; ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+// Map panel interactions (pan canvas, move panel, resize panel, zoom, opacity, center)
+(() => {
+  const canvas = document.getElementById('ovMapCanvas');
+  let panDrag = false, lx = 0, ly = 0;
+  canvas.addEventListener('mousedown', e => {
+    if (!editMode || e.button !== 0) return;
+    panDrag = true; followPlayer = false;
+    document.getElementById('ovFollowBtn').classList.remove('active');
+    lx = e.clientX; ly = e.clientY;
+    canvas.classList.add('dragging');
+  });
+  window.addEventListener('mousemove', e => {
+    if (!panDrag) return;
+    mapCx -= (e.clientX - lx) / mapScale;
+    mapCy -= (e.clientY - ly) / mapScale;
+    lx = e.clientX; ly = e.clientY;
+    scheduleMapDraw();
+  });
+  window.addEventListener('mouseup', () => {
+    if (!panDrag) return;
+    panDrag = false;
+    canvas.classList.remove('dragging');
+  });
+  canvas.addEventListener('wheel', e => {
+    if (!editMode) return;
+    e.preventDefault();
+    mapScale = Math.max(0.05, Math.min(1.4, mapScale * (e.deltaY < 0 ? 1.18 : 1 / 1.18)));
+    scheduleMapDraw();
+  }, { passive: false });
+
+  // Move whole map panel via drag handle
+  const moveH = document.getElementById('ovMapMoveHandle');
+  let winDrag = false, mox = 0, moy = 0;
+  moveH.addEventListener('mousedown', e => {
+    if (!editMode || e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    winDrag = true;
+    mox = e.clientX - mapRect.left; moy = e.clientY - mapRect.top;
+  });
+  window.addEventListener('mousemove', e => {
+    if (!winDrag) return;
+    mapRect.left = Math.max(0, Math.min(window.innerWidth - 160, e.clientX - mox));
+    mapRect.top = Math.max(0, Math.min(window.innerHeight - 120, e.clientY - moy));
+    applyAllLayout();
+  });
+  window.addEventListener('mouseup', () => { if (winDrag) { winDrag = false; saveMapRect(); } });
+
+  // Resize map panel via bottom-right corner handle
+  const resH = document.getElementById('ovMapResizeHandle');
+  let resDrag = false, rsx = 0, rsy = 0, rsw = 0, rsh = 0;
+  resH.addEventListener('mousedown', e => {
+    if (!editMode || e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    resDrag = true;
+    rsx = e.clientX; rsy = e.clientY; rsw = mapRect.width; rsh = mapRect.height;
+  });
+  window.addEventListener('mousemove', e => {
+    if (!resDrag) return;
+    mapRect.width = Math.max(280, Math.min(window.innerWidth - mapRect.left - 10, rsw + (e.clientX - rsx)));
+    mapRect.height = Math.max(200, Math.min(window.innerHeight - mapRect.top - 10, rsh + (e.clientY - rsy)));
+    applyAllLayout();
+    scheduleMapDraw();
+  });
+  window.addEventListener('mouseup', () => { if (resDrag) { resDrag = false; saveMapRect(); } });
+
+  document.getElementById('ovOpSlider').oninput = e => {
+    mapRect.opacity = Number(e.target.value);
+    applyAllLayout();
+    saveMapRect();
+  };
+  document.getElementById('ovRangeBtn').onclick = async () => {
+    try {
+      const s = await invoke('get_settings');
+      s.show_range = !s.show_range;
+      await invoke('save_settings', { settings: s });
+      if (lastSnap) lastSnap.show_range = s.show_range;
+      document.getElementById('ovRangeBtn').classList.toggle('active', s.show_range);
+      scheduleMapDraw();
+    } catch (_) {}
+  };
+  document.getElementById('ovFollowBtn').onclick = () => {
+    followPlayer = true;
+    document.getElementById('ovFollowBtn').classList.add('active');
+    if (lastSnap?.player && mapDef && lastSnap.player.map === mapDef.id) {
+      mapCx = mapDef.origin[0] + lastSnap.player.at[0];
+      mapCy = mapDef.origin[1] + lastSnap.player.at[1];
+      scheduleMapDraw();
+    }
+  };
+  document.getElementById('ovCloseBtn').onclick = () => invoke('toggle_map_overlay_window');
+  document.getElementById('ovZoomIn').onclick = () => { mapScale = Math.min(1.4, mapScale * 1.25); scheduleMapDraw(); };
+  document.getElementById('ovZoomOut').onclick = () => { mapScale = Math.max(0.05, mapScale / 1.25); scheduleMapDraw(); };
+})();
+
+// ==================== EDIT MENU ====================
+function renderEditMenu() {
+  const el = document.getElementById('hudEditMenu');
+  if (!el) return;
+  el.innerHTML = `
+    <span style="font-size:11px;color:var(--gold-bright);font-weight:700;padding:0 4px;">Настройка окон:</span>
+    <button class="hud-em-btn ${previewForced.map || lastSnap?.map_overlay_enabled ? 'on' : ''}" data-pv="map">Оверлей карты</button>
+    <button class="hud-em-btn ${previewForced.sync ? 'on' : ''}" data-pv="sync">Синхронизация</button>
+    <button class="hud-em-btn ${previewForced.nearby ? 'on' : ''}" data-pv="nearby">Рядом с вами</button>
+    <button class="hud-em-btn ${previewForced.changes ? 'on' : ''}" data-pv="changes">Лента лута</button>
+    <button class="hud-em-btn ${previewForced.mini ? 'on' : ''}" data-pv="mini">Маршрут</button>
+    <button class="hud-em-btn reset" id="hudResetPosBtn">Сбросить позиции</button>`;
+  el.querySelectorAll('[data-pv]').forEach(btn => {
+    btn.onclick = () => {
+      const k = btn.dataset.pv;
+      if (k === 'map') {
+        invoke('toggle_map_overlay_window');
+      } else {
+        previewForced[k] = !previewForced[k];
+      }
+      renderEditMenu();
+      refreshHud();
+    };
+  });
+  const rb = document.getElementById('hudResetPosBtn');
+  if (rb) rb.onclick = () => {
+    localStorage.removeItem('aaru_hud_positions_v1');
+    localStorage.removeItem('aaru_ov_map_rect_v1');
+    mapRect = loadMapRect();
+    applyAllLayout();
+    scheduleMapDraw();
+  };
+}
+renderEditMenu();
+
+// ==================== MAIN REFRESH LOOP ====================
+async function refreshHud() {
+  let snap;
+  try { snap = await invoke('get_overlay_snapshot'); } catch (_) { return; }
+  lastSnap = snap;
+  const now = Date.now();
+  const bigMapOpen = !!snap.game_map_open;
+  // All HUD popups & Map Overlay are only visible during active gameplay (when top-left minimap is visible),
+  // except in Edit Mode (holding Caps Lock) or Big Map markers (drawn separately below).
+  const inGameplay = !!snap.minimap_visible;
+
+  // 1. Sync Popup (only during active gameplay or Edit Mode preview)
+  const syncEl = document.getElementById('hudSync');
+  let syncActive = false;
+  if (snap.show_capture_popup) {
+    const p = snap.capture_progress;
+    const allDone = p.key_found && p.characters && p.items && p.achievements;
+    const inProgress = p.session > 0 && (p.key_found || p.characters || p.items || p.achievements) && !allDone;
+    const doneKey = `${p.session}:${allDone}:${p.failed}`;
+    if (p.session !== lastSession && p.session > 0) { lastSession = p.session; syncHideAt = now + 45000; }
+    if (doneKey !== lastDoneKey && (allDone || p.failed)) { lastDoneKey = doneKey; syncHideAt = now + (p.failed ? 6500 : 3500); }
+    if ((inGameplay && (inProgress || now < syncHideAt)) || (editMode && previewForced.sync)) {
+      syncActive = true;
+      if ((!inGameplay || (!inProgress && now >= syncHideAt)) && editMode && previewForced.sync) {
+        syncEl.innerHTML = `<div class="ov-sync"><div class="ov-sync-hd"><div class="ov-sync-title"><span class="dot live"></span><span>Aaru · Синхронизация (превью)</span></div><span style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-3);">100%</span></div><div class="ov-sync-steps"><div class="ov-step done"><strong>✓</strong><span>Ключ</span></div><div class="ov-step done"><strong>${snap.avatar_count || 95}</strong><span>Герои</span></div><div class="ov-step done"><strong>${snap.item_count || 4200}</strong><span>Вещи</span></div><div class="ov-step done"><strong>${snap.ach_done || 1800}</strong><span>Ачивки</span></div></div><div class="ov-bar"><div class="ov-bar-fill ok" style="width:100%;"></div></div></div>`;
+      } else if (p.failed || snap.capture_error) {
+        syncEl.innerHTML = `<div class="ov-sync" style="border-color:rgba(251,113,133,0.45);"><div class="ov-sync-hd"><div class="ov-sync-title"><span class="dot bad"></span><span>Aaru · Ключ сессии не получен</span></div></div><div style="font-size:11.5px;color:var(--text-2);">Перезапустите Genshin Impact через Aaru.</div><div class="ov-bar"><div class="ov-bar-fill bad" style="width:100%;"></div></div></div>`;
+      } else {
+        const steps = [p.key_found, p.characters, p.items, p.achievements];
+        const pct = Math.round((steps.filter(Boolean).length / 4) * 100);
+        syncEl.innerHTML = `<div class="ov-sync"><div class="ov-sync-hd"><div class="ov-sync-title"><span class="dot ${allDone ? 'live' : 'gold'}"></span><span>${allDone ? 'Aaru · Данные обновлены' : 'Aaru · Синхронизация...'}</span></div><span style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-3);">${snap.uid ? 'UID ' + snap.uid : pct + '%'}</span></div><div class="ov-sync-steps"><div class="ov-step ${p.key_found ? 'done' : 'working'}"><strong>${p.key_found ? '✓' : '···'}</strong><span>Ключ</span></div><div class="ov-step ${p.characters ? 'done' : (p.key_found ? 'working' : '')}"><strong>${p.characters ? snap.avatar_count : '···'}</strong><span>Герои</span></div><div class="ov-step ${p.items ? 'done' : (p.key_found ? 'working' : '')}"><strong>${p.items ? snap.item_count : '···'}</strong><span>Вещи</span></div><div class="ov-step ${p.achievements ? 'done' : (p.key_found ? 'working' : '')}"><strong>${p.achievements ? snap.ach_done : '···'}</strong><span>Ачивки</span></div></div><div class="ov-bar"><div class="ov-bar-fill ${allDone ? 'ok' : ''}" style="width:${pct}%;"></div></div></div>`;
+      }
+      syncEl.style.display = 'block';
+    } else { syncEl.innerHTML = ''; syncEl.style.display = 'none'; }
+  } else if (editMode && previewForced.sync) {
+    syncActive = true; syncEl.style.display = 'block';
+    syncEl.innerHTML = `<div class="ov-sync"><div class="ov-sync-hd"><div class="ov-sync-title"><span class="dot live"></span><span>Aaru · Синхронизация (превью)</span></div></div></div>`;
+  } else { syncEl.innerHTML = ''; syncEl.style.display = 'none'; }
+
+  // 2. Live Loot Changes (only when top-left minimap is visible)
+  const chgEl = document.getElementById('hudChanges');
+  if (snap.show_changes_popup && snap.changes && snap.changes.length) {
+    let maxB = lastBatchId;
+    for (const c of snap.changes) {
+      if (c.batch_id > lastBatchId) { if (c.batch_id > maxB) maxB = c.batch_id; activeChanges.unshift({ ...c, expiresAt: now + 5500 }); }
+    }
+    lastBatchId = maxB;
+  }
+  for (let i = activeChanges.length - 1; i >= 0; i--) { if (activeChanges[i].expiresAt <= now) activeChanges.splice(i, 1); }
+  if (activeChanges.length > 5) activeChanges.length = 5;
+  if (inGameplay && snap.show_changes_popup && activeChanges.length) {
+    chgEl.innerHTML = `<div class="ov-changes">${activeChanges.map(c => `<div class="ov-chg-row"><div class="ov-chg-left"><div class="ov-chg-ico ${c.is_avatar ? 'av' : ''}">${c.icon ? `<img src="${iconUrl(c.icon)}" onerror="this.style.opacity='0.2'" />` : '✦'}</div><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.label)}</span></div><span class="ov-chg-val ${esc(c.tone)}">${esc(c.delta_text)}</span></div>`).join('')}</div>`;
+  } else if (editMode && previewForced.changes) {
+    chgEl.innerHTML = `<div class="ov-changes"><div class="ov-chg-row"><div class="ov-chg-left"><div class="ov-chg-ico"><img src="${iconUrl('UI_ItemIcon_201')}" /></div><span>Камни истока</span></div><span class="ov-chg-val primo">+60</span></div><div class="ov-chg-row"><div class="ov-chg-left"><div class="ov-chg-ico"><img src="${iconUrl('UI_ItemIcon_202')}" /></div><span>Мора</span></div><span class="ov-chg-val mora">+12 500</span></div></div>`;
+  } else { chgEl.innerHTML = ''; }
+
+  // 3. Nearby Tracker (only when top-left minimap is visible)
+  const nbEl = document.getElementById('hudNearby');
+  if (inGameplay && snap.show_nearby_tracker && snap.nearby && snap.nearby.length) {
+    nbEl.innerHTML = `<div class="ov-nearby"><div class="ov-nb-hd"><span style="display:flex;align-items:center;gap:6px;"><span class="dot gold"></span><strong style="color:var(--text-2);">Рядом с вами</strong></span><span style="font-family:var(--font-mono);">≤ ${Math.round(snap.nearby_metres)} м · ${snap.nearby.length}</span></div>${snap.nearby.map(it => `<div class="ov-nb-row"><div class="ov-nb-left"><div class="ov-chg-ico"><img src="${miconUrl(it.label)}" onerror="this.style.opacity='0.2'" /></div><span class="ov-nb-name">${esc(it.name)}</span></div><div class="ov-nb-right">${it.elev !== 0 ? `<span style="font-size:9px;color:var(--text-3);">${it.elev > 0 ? '▲' : '▼'}</span>` : ''}<span class="ov-nb-dist" style="${it.dist_m < 20 ? 'color:var(--gold-bright);' : ''}">${Math.round(it.dist_m)} м</span><span class="ov-nb-arrow ${it.dist_m < 20 ? 'near' : ''}"><svg viewBox="0 0 24 24" style="transform:rotate(${Math.round(it.angle_deg)}deg);"><path d="M12 2 19 20 12 15.5 5 20Z"/></svg></span></div></div>`).join('')}</div>`;
+  } else if (editMode && previewForced.nearby) {
+    nbEl.innerHTML = `<div class="ov-nearby"><div class="ov-nb-hd"><span style="display:flex;align-items:center;gap:6px;"><span class="dot gold"></span><strong style="color:var(--text-2);">Рядом с вами (превью)</strong></span><span style="font-family:var(--font-mono);">≤ ${Math.round(snap.nearby_metres)} м</span></div><div class="ov-nb-row"><div class="ov-nb-left"><div class="ov-chg-ico"><img src="${miconUrl(46)}" /></div><span class="ov-nb-name">Роскошный сундук</span></div><div class="ov-nb-right"><span class="ov-nb-dist" style="color:var(--gold-bright);">18 м</span><span class="ov-nb-arrow near"><svg viewBox="0 0 24 24" style="transform:rotate(42deg);"><path d="M12 2 19 20 12 15.5 5 20Z"/></svg></span></div></div></div>`;
+  } else { nbEl.innerHTML = ''; }
+
+  // 4. Compact Route Mini-HUD (only when top-left minimap is visible)
+  const miniEl = document.getElementById('hudMini');
+  if (inGameplay && snap.active_route && snap.active_route.stage && snap.active_route.stage.stops.length) {
+    const r = snap.active_route;
+    miniEl.innerHTML = `<div class="ov-mini-route"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;"><strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Этап ${r.stage_idx + 1} / ${r.total_stages}${r.label_name ? ' · ' + esc(r.label_name) : ''}</strong><span style="font-family:var(--font-mono);font-size:11px;color:var(--gold-bright);">${r.stage.stops.length} точ.</span></div><div class="ov-bar"><div class="ov-bar-fill" style="width:${Math.round(((r.stage_idx + 1) / Math.max(1, r.total_stages)) * 100)}%;"></div></div></div>`;
+  } else if (editMode && previewForced.mini) {
+    miniEl.innerHTML = `<div class="ov-mini-route"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;"><strong>Этап 2 / 7 · Маршрут (превью)</strong><span style="font-family:var(--font-mono);font-size:11px;color:var(--gold-bright);">4/6 точ.</span></div><div class="ov-bar"><div class="ov-bar-fill" style="width:66%;"></div></div></div>`;
+  } else { miniEl.innerHTML = ''; }
+
+  // 5. Map Overlay Panel (only when top-left minimap is visible, or in Edit Mode)
+  const showMapPanel = !bigMapOpen && (inGameplay || editMode) && !!snap.map_overlay_enabled;
+  const mp = document.getElementById('ovMapPanel');
+  if (mp) mp.classList.toggle('open', showMapPanel);
+  if (showMapPanel) {
+    const targetMapId = snap.player?.map || snap.active_route?.map_id || 2;
+    if (!mapDef || mapDef.id !== targetMapId) {
+      try {
+        const md = await invoke('get_map_data', { mapId: targetMapId });
+        mapDef = md.maps.find(m => m.id === md.active_map) || md.maps[0];
+        if (mapDef && mapCx === 0 && mapCy === 0) { mapCx = mapDef.origin[0]; mapCy = mapDef.origin[1]; }
+      } catch (_) {}
+    }
+    if (followPlayer && snap.player && mapDef && snap.player.map === mapDef.id) {
+      mapCx = mapDef.origin[0] + snap.player.at[0];
+      mapCy = mapDef.origin[1] + snap.player.at[1];
+    }
+    document.getElementById('ovRangeBtn')?.classList.toggle('active', !!snap.show_range);
+    const lbls = snap.overlay_labels || [];
+    const pKey = `${targetMapId}:${lbls.join(',')}`;
+    if (pKey !== lastPointsKey || (lbls.length > 0 && now - lastPointsFetchAt > 2400)) {
+      lastPointsKey = pKey;
+      lastPointsFetchAt = now;
+      try {
+        ovMapPoints = lbls.length
+          ? await invoke('get_map_points', { mapId: targetMapId, labelIds: lbls, floorMode: 'surface' })
+          : [];
+      } catch (_) { ovMapPoints = []; }
+    }
+    const pill = document.getElementById('ovRoutePill');
+    if (pill) {
+      if (snap.active_route) {
+        pill.textContent = `Этап ${snap.active_route.stage_idx + 1} / ${snap.active_route.total_stages} · ${snap.active_route.stage.stops.length} точ.`;
+        pill.classList.add('open');
+      } else { pill.classList.remove('open'); }
+    }
+    scheduleMapDraw();
+  }
+
+  // 6. Big In-Game Map Markers (when Genshin's big map M is open)
+  const bigMapMarks = bigMapOpen ? (snap.game_map_marks || []) : [];
+  drawBigMapMarks(bigMapMarks);
+
+  const shouldShow = editMode
+    || showMapPanel
+    || bigMapMarks.length > 0
+    || (inGameplay && (syncActive || activeChanges.length > 0 || (snap.nearby && snap.nearby.length > 0) || !!snap.active_route));
+  if (shouldShow !== hudVisible) {
+    hudVisible = shouldShow;
+    invoke('set_hud_visible', { visible: shouldShow }).catch(() => {});
+  }
+}
+
+listen('aaru://overlay-sync', () => refreshHud());
+listen('aaru://overlay-edit', ev => {
+  editMode = !!ev.payload;
+  document.getElementById('hudRoot')?.classList.toggle('hud-edit-mode', editMode);
+  if (!editMode) {
+    previewForced.sync = false; previewForced.nearby = false; previewForced.changes = false; previewForced.mini = false;
+  }
+  renderEditMenu();
+  refreshHud();
+});
+listen('aaru://overlay-center', () => {
+  followPlayer = true;
+  document.getElementById('ovFollowBtn')?.classList.add('active');
+  if (lastSnap?.player && mapDef && lastSnap.player.map === mapDef.id) {
+    mapCx = mapDef.origin[0] + lastSnap.player.at[0];
+    mapCy = mapDef.origin[1] + lastSnap.player.at[1];
+    scheduleMapDraw();
+  }
+});
+
+setInterval(refreshHud, 700);
+refreshHud();
+</script>
+</body>
+</html>

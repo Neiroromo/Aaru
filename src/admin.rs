@@ -128,58 +128,13 @@ pub fn ensure_admin() {
 
 #[cfg(unix)]
 fn show_packet_capture_permissions_missing_dialog() {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([500.0, 200.0])
-            .with_resizable(true),
-        ..Default::default()
-    };
-
     let exe_path = current_exe_path();
-
-    let _ = eframe::run_simple_native(
-        "Aaru requires packet capture permissions",
-        options,
-        move |ctx, _frame| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.label("How to grant packet capture permissions:");
-                    ui.add_space(5.0);
-                    #[cfg(target_os = "linux")]
-                    {
-                        ui.label("1. Grant CAP_NET_RAW to Aaru (after every update):");
-                        ui.label(format!(
-                            "{} && '{}'",
-                            setcap_command(&exe_path),
-                            exe_path
-                        ));
-                    }
-
-                    #[cfg(target_os = "macos")]
-                    {
-                        ui.label("1. Grant read permissions on /dev/bpf* (after every reboot):");
-                        ui.label("sudo chmod 644 /dev/bpf*");
-                    }
-                    ui.add_space(5.0);
-                    ui.label("2. Run Aaru as root (every time):");
-                    ui.label(format!("sudo '{}'", exe_path));
-                    ui.add_space(10.0);
-                    ui.label("Rerun Aaru with --no-admin if you wish to proceed without packet capture")
-                });
-
-                // Push button to the bottom
-                ui.with_layout(
-                    egui::Layout::bottom_up(egui::Align::Center).with_cross_justify(true),
-                    |ui| {
-                        ui.add_space(10.0); // Small margin from bottom edge
-                        if ui.button("OK").clicked() {
-                            std::process::exit(1);
-                        }
-                    },
-                );
-            });
-        },
-    );
-
+    eprintln!("Aaru requires packet capture permissions.");
+    #[cfg(target_os = "linux")]
+    eprintln!("1. Grant CAP_NET_RAW: {} && '{}'", setcap_command(&exe_path), exe_path);
+    #[cfg(target_os = "macos")]
+    eprintln!("1. Grant read permissions on /dev/bpf*: sudo chmod 644 /dev/bpf*");
+    eprintln!("2. Or run as root: sudo '{}'", exe_path);
+    eprintln!("Or rerun with --no-admin to proceed without packet capture.");
     std::process::exit(1);
 }

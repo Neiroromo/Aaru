@@ -26,6 +26,9 @@ const API: &str = "https://sg-hk4e-api-static.hoyoverse.com/common/hk4e_global/a
 const QUERY: &str = "game=hk4e&game_biz=hk4e_global&auth_appid=announcement&authkey_ver=1&bundle_id=hk4e_global&channel_id=1&level=60&platform=pc&region=os_euro&sdk_presentation_style=fullscreen&sdk_screen=0&uid=700000000";
 /// The articles of the official site: all the news, newest first.
 const SITE: &str = "https://sg-public-api-static.hoyoverse.com/content_v2_user/app/a1b1f9d3315447cc/getContentList?iAppId=32&iChanId=395&iPageSize=50&sLangKey=en-us";
+/// Upcoming events curated ahead of in-game announcements on Paimon.moe.
+const PAIMON_TIMELINE: &str = "https://raw.githubusercontent.com/MadeBaruna/paimon-moe/main/src/data/timeline.js";
+const PAIMON_ID_BASE: u64 = 900_000_000;
 /// Where the articles are (the number is the id of an article).
 pub const ARTICLE: &str = "https://genshin.hoyoverse.com/en/news/detail/";
 pub const NEWS: &str = "https://genshin.hoyoverse.com/en/news";
@@ -139,18 +142,32 @@ struct Stored {
     events: BTreeMap<u64, Event>,
     #[serde(default)]
     versions: Vec<Version>,
+    #[serde(default)]
+    paimon_merged: bool,
 }
 
 fn file() -> Option<PathBuf> {
-    Some(eframe::storage_dir(APP_ID)?.join("events.json"))
+    Some(crate::storage_dir(APP_ID)?.join("events.json.gz"))
 }
 
 fn stored() -> &'static RwLock<Stored> {
     static STORED: OnceLock<RwLock<Stored>> = OnceLock::new();
     STORED.get_or_init(|| {
         let loaded = file()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| {
+                if bytes.starts_with(&[0x1f, 0x8b]) {
+                    let mut dec = flate2::read::GzDecoder::new(bytes.as_slice());
+                    serde_json::from_reader(&mut dec).ok()
+                } else {
+                    serde_json::from_slice(&bytes).ok()
+                }
+            })
+            .or_else(|| {
+                let legacy = crate::storage_dir(APP_ID)?.join("events.json");
+                let text = std::fs::read_to_string(legacy).ok()?;
+                serde_json::from_str(&text).ok()
+            })
             .unwrap_or_default();
         RwLock::new(loaded)
     })
@@ -296,9 +313,10 @@ fn periodic(now: i64) -> Vec<Event> {
 }
 
 /// Fetches the announcements again if they are old (or `force`), in the background.
-pub fn refresh_in_background(ctx: &egui::Context, force: bool) {
+pub fn refresh_in_background_notify(force: bool, notify: std::sync::Arc<dyn Fn() + Send + Sync>) {
     let now = chrono::Utc::now().timestamp();
-    if !force && now - fetched_at() < MAX_AGE.as_secs() as i64 {
+    let needs_paimon = stored().read().map(|s| !s.paimon_merged).unwrap_or(true);
+    if !force && !needs_paimon && now - fetched_at() < MAX_AGE.as_secs() as i64 {
         return;
     }
     {
@@ -311,7 +329,6 @@ pub fn refresh_in_background(ctx: &egui::Context, force: bool) {
         state.running = true;
         state.error = None;
     }
-    let ctx = ctx.clone();
     crate::spawn_named("events-fetch", move || {
         let result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -325,7 +342,7 @@ pub fn refresh_in_background(ctx: &egui::Context, force: bool) {
                 state.error = Some(format!("{e:#}"));
             }
         }
-        ctx.request_repaint();
+        notify();
     });
 }
 
@@ -620,10 +637,16 @@ async fn fetch_and_keep() -> Result<()> {
     }
 
     let now = chrono::Utc::now().timestamp();
-    let count = fetched.len();
+    let paimon_future = fetch_paimon_future(&client, now, &fetched).await;
+    let count = fetched.len() + paimon_future.len();
     let snapshot = {
         let mut stored = stored().write().map_err(|_| anyhow::anyhow!("the events are locked"))?;
+        // Remove previous synthetic Paimon.moe placeholders before inserting fresh ones.
+        stored.events.retain(|id, _| *id < PAIMON_ID_BASE);
         for event in fetched {
+            stored.events.insert(event.id, event);
+        }
+        for event in paimon_future {
             stored.events.insert(event.id, event);
         }
         stored.events.retain(|_, event| event.end > now - KEEP_DAYS * 86400);
@@ -631,16 +654,115 @@ async fn fetch_and_keep() -> Result<()> {
             stored.versions = versions;
         }
         stored.stamp = now;
+        stored.paimon_merged = true;
         serde_json::to_string(&*stored)?
     };
     if let Some(path) = file() {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, snapshot)?;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut enc, snapshot.as_bytes())?;
+        let gz = enc.finish()?;
+        let temp = path.with_extension("gz.tmp");
+        std::fs::write(&temp, gz)?;
+        std::fs::rename(&temp, &path)?;
+        if let Some(dir) = crate::storage_dir(APP_ID) {
+            let _ = std::fs::remove_file(dir.join("events.json"));
+        }
     }
     tracing::info!("the events were fetched: {count} announcements");
     Ok(())
+}
+
+/// Parses future event announcements from Paimon.moe's `timeline.js` so events announced
+/// on livestreams / HoYoLAB appear weeks before the in-game notice board publishes them.
+async fn fetch_paimon_future(client: &reqwest::Client, now: i64, official: &[Event]) -> Vec<Event> {
+    let Ok(resp) = client.get(PAIMON_TIMELINE).send().await else {
+        return Vec::new();
+    };
+    let Ok(body) = resp.text().await else {
+        return Vec::new();
+    };
+    let Ok(obj_re) = Regex::new(r"(?s)\{[^{}]*\}") else {
+        return Vec::new();
+    };
+    let extract = |block: &str, key: &str| -> Option<String> {
+        let pat = format!(r#"(?m)\b{key}\s*:\s*(?:'([^']*)'|"([^"]*)")"#);
+        let re = Regex::new(&pat).ok()?;
+        let cap = re.captures(block)?;
+        cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str().trim().to_owned())
+    };
+
+    let mut out = Vec::new();
+    for m in obj_re.find_iter(&body) {
+        let block = m.as_str();
+        let (Some(name), Some(s_str), Some(e_str)) = (
+            extract(block, "name"),
+            extract(block, "start"),
+            extract(block, "end"),
+        ) else {
+            continue;
+        };
+        let lower = name.to_lowercase();
+        if lower.contains("spiral abyss") || lower.contains("imaginarium theater") {
+            continue;
+        }
+        let (Some(start), Some(end)) = (parse_time(&s_str, 8), parse_time(&e_str, 8)) else {
+            continue;
+        };
+        // Only merge upcoming events that haven't started yet and aren't already in official notices.
+        if start <= now || end <= start || end - start > LONGEST_DAYS * 86400 {
+            continue;
+        }
+        let already_official = official.iter().any(|ev| {
+            (ev.start - start).abs() < 36 * 3600
+                && (ev.en.to_lowercase().contains(&lower)
+                    || lower.contains(&ev.en.to_lowercase()))
+        });
+        if already_official {
+            continue;
+        }
+
+        let image = extract(block, "image").unwrap_or_default();
+        let banner = if image.is_empty() {
+            String::new()
+        } else {
+            format!("https://paimon.moe/images/events/{}", image.replace(' ', "%20"))
+        };
+        let link = extract(block, "url").unwrap_or_default();
+        let kind = if lower.contains("banner") || lower.contains("epitome invocation") || lower.contains("chronicled") {
+            Kind::Banner
+        } else {
+            Kind::Event
+        };
+        let ru = if lower.contains("stygian onslaught") {
+            "Мрачный натиск".to_owned()
+        } else {
+            name.clone()
+        };
+        // Deterministic ID in the synthetic Paimon.moe range.
+        let mut h: u64 = 1469598103934665603;
+        for b in name.bytes().chain(start.to_le_bytes()) {
+            h ^= b as u64;
+            h = h.wrapping_mul(1099511628211);
+        }
+        let id = PAIMON_ID_BASE + (h % 90_000_000);
+        out.push(Event {
+            id,
+            en: name,
+            ru,
+            start,
+            end,
+            kind,
+            banner,
+            primogems: 0,
+            text_en: String::new(),
+            text_ru: String::new(),
+            link,
+        });
+    }
+    out
 }
 
 impl Content {

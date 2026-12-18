@@ -597,29 +597,6 @@ mod tests {
             let again = std::time::Instant::now();
             let opened = acquire(&shot, &ground, [around[0], around[1]]);
             println!("  as when just opened: {opened:?} in {:?}", again.elapsed());
-            // The waypoints of the map, drawn as the program draws markers over the game.
-            let marks: Vec<crate::map_render::MarkDraw> = [2u32, 3]
-                .iter()
-                .flat_map(|label| data.points_of(*label).iter())
-                .filter(|point| point.map == 2 && point.floor == 0)
-                .map(|point| crate::map_render::MarkDraw {
-                    at: [info.origin[0] + point.x, info.origin[1] + point.y],
-                    image: None,
-                    color: [255, 0, 255],
-                    done: false,
-                })
-                .collect();
-            let view = found.view;
-            let picture = crate::map_render::render_marks(w, h, &move |at| view.to_screen(at, w as f32, h as f32), &marks, &[], 26., false, 1.);
-            let mut out = image.clone();
-            for (at, pixel) in out.pixels_mut().enumerate() {
-                let over = &picture[at * 4..at * 4 + 4];
-                let seen = over[3] as f32 / 255.;
-                for channel in 0..3 {
-                    pixel.0[channel] = (pixel.0[channel] as f32 * (1. - seen) + over[2 - channel] as f32) as u8;
-                }
-            }
-            out.save(format!("{path}.placed.png")).expect("written");
         }
     }
 }

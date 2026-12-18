@@ -16,72 +16,59 @@ use crate::player_data::ExportSettings;
 
 mod achievement;
 mod achievement_data;
-mod achievement_tab;
 mod admin;
-mod app;
 mod atlas;
 mod atlas_fetch;
 mod autostart;
 mod backup;
-mod backup_ui;
 mod capture;
-mod capture_popup;
 mod changes;
-mod changes_popup;
 mod chest_watch;
 mod object_watch;
 mod quest_watch;
 mod puzzle_watch;
 mod camera_dir;
 mod chests;
-mod chests_tab;
 mod coverage;
 mod events;
-mod events_tab;
 mod debug_timeline;
 mod good;
-mod frame_stats;
 mod game_launch;
+mod game_map;
 mod heights;
-mod hotkey;
 mod levels;
 mod scenes;
 mod icons;
 mod live_data;
-mod map_overlay;
-mod minimap;
-mod marker_icons;
 mod markers;
-mod map_render;
-mod game_map;
-mod game_map_panel;
 mod map_sync;
-mod map_tab;
+mod map_tiles;
 mod route;
 mod session_log;
-mod route_ui;
-mod map_tiles;
 mod official_chests;
-mod overlay;
-mod overlay_window;
 mod planner_tab;
 mod probe;
 mod housekeeping;
 mod migrate;
+mod mob_drops;
 mod mob_watch;
 mod monitor;
 mod player_data;
 mod profiles;
 mod roster_tab;
-mod tray;
-mod window_capture;
-mod window_visibility;
+mod tauri_app;
 mod update;
 mod upgrade_data;
 mod upgrade_store;
+mod window_capture;
 mod wish;
 
 const APP_ID: &str = "Aaru";
+
+/// Data folder for `app_id` (matches `%APPDATA%/<app_id>/data` path on Windows).
+pub fn storage_dir(app_id: &str) -> Option<PathBuf> {
+    dirs::data_dir().map(|dir| dir.join(app_id).join("data"))
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum ConfirmationType {
@@ -340,7 +327,7 @@ fn install_panic_hook() {
     }));
 }
 
-fn main() -> eframe::Result {
+fn main() -> Result<()> {
     // Before anything is written to the data folder: what the program was called before
     // (Irminsul) kept its data in a folder of that name, which is copied to the new one.
     // The threads of the work spread over the cores are named (as the others are).
@@ -375,53 +362,13 @@ fn main() -> eframe::Result {
     crate::spawn_named("startup-task", autostart::migrate_old_task);
     housekeeping::start();
     housekeeping::preload();
-    tracing::info!("Aaru {} started", env!("CARGO_PKG_VERSION"));
+    tracing::info!("Aaru {} started (Tauri)", env!("CARGO_PKG_VERSION"));
 
     let capture_backend = args.capture_backend;
     let minimized = args.minimized;
-    let preview_popup = args.preview_popup;
+    let _preview_popup = args.preview_popup;
 
-    let mut viewport = egui::ViewportBuilder::default()
-        // The same size for every tab; it can be made bigger or smaller.
-        .with_inner_size(achievement_tab::TAB_WINDOW_SIZE)
-        .with_min_inner_size([760., 480.])
-        .with_resizable(true)
-        .with_decorations(false)
-        // The map over the game is a window whose pictures are see-through at
-        // places, which needs the windows to be made so that they can be.
-        .with_transparent(true)
-        .with_icon(
-            // NOTE: Adding an icon is optional
-            eframe::icon_data::from_png_bytes(&include_bytes!("../assets/icon-256.png")[..])
-                .expect("Failed to load icon"),
-        );
-    if minimized {
-        // eframe shows the window once it painted its first frame, whatever is
-        // asked for.  Out of sight, that doesn't show until the app hides it
-        // properly.
-        viewport = viewport.with_position([
-            window_visibility::HIDDEN_POSITION,
-            window_visibility::HIDDEN_POSITION,
-        ]);
-    }
-    let native_options = eframe::NativeOptions {
-        viewport,
-        persist_window: false,
-        ..Default::default()
-    };
-    let result = eframe::run_native(
-        "Aaru",
-        native_options,
-        Box::new(move |cc| {
-            Ok(Box::new(app::AaruApp::new(
-                cc,
-                reload_handle,
-                capture_backend,
-                minimized,
-                preview_popup,
-            )))
-        }),
-    );
+    let result = tauri_app::run(reload_handle, capture_backend, minimized);
     session_log::finish();
     result
 }
@@ -440,7 +387,7 @@ where
 }
 
 fn log_dir() -> Result<PathBuf> {
-    let mut dir = eframe::storage_dir(APP_ID).context("Storage dir not found")?;
+    let mut dir = storage_dir(APP_ID).context("Storage dir not found")?;
     dir.push("log");
     println!("Log folder: {}", dir.display());
     Ok(dir)

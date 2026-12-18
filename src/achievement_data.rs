@@ -91,7 +91,7 @@ impl Language {
 
 /// Directory holding achievement data downloaded by an update.
 fn cache_dir() -> Option<PathBuf> {
-    let mut dir = eframe::storage_dir(APP_ID)?;
+    let mut dir = crate::storage_dir(APP_ID)?;
     dir.push("achievement_data");
     Some(dir)
 }

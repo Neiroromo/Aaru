@@ -65,6 +65,8 @@ struct Shared {
     /// The way the camera looks (as the game tells the way a character faces), and when it was
     /// read.
     camera: Mutex<Option<(f32, Instant)>>,
+    /// Whether the top-left in-game minimap is currently visible (i.e. active gameplay, not a menu/cutscene).
+    minimap_visible: AtomicBool,
 }
 
 pub use window::MarksWindow;
@@ -79,9 +81,16 @@ impl GameMap {
         Self { shared: Arc::default(), window: None }
     }
 
-    /// Call every frame: whether the game is to be looked at, whether the place of its map
+    /// Call to update: whether the game is to be looked at, whether the place of its map
     /// is to be found, where the player is, and the map of the world.
-    pub fn update(&mut self, ctx: &egui::Context, watch: bool, align: bool, player: Option<[f32; 2]>, map: Option<(PathBuf, MapInfo)>) {
+    pub fn update(
+        &mut self,
+        notify: Arc<dyn Fn() + Send + Sync>,
+        watch: bool,
+        align: bool,
+        player: Option<[f32; 2]>,
+        map: Option<(PathBuf, MapInfo)>,
+    ) {
         self.shared.watch.store(watch || align, Ordering::Relaxed);
         self.shared.align.store(align, Ordering::Relaxed);
         if let Ok(mut place) = self.shared.player.lock() {
@@ -94,8 +103,7 @@ impl GameMap {
         }
         if (watch || align) && !self.shared.started.swap(true, Ordering::Relaxed) {
             let shared = self.shared.clone();
-            let ctx = ctx.clone();
-            crate::spawn_named("game-map-watch", move || watch_game(shared, ctx));
+            crate::spawn_named("game-map-watch", move || watch_game(shared, notify));
         }
     }
 
@@ -110,6 +118,11 @@ impl GameMap {
     /// The big map of the game is open (and the game in front).
     pub fn map_open(&self) -> bool {
         matches!(self.status(), Status::MapOpen | Status::Looking | Status::Following)
+    }
+
+    /// The top-left minimap is currently visible (active open-world gameplay, not menus/cutscenes/big map).
+    pub fn minimap_visible(&self) -> bool {
+        self.shared.minimap_visible.load(Ordering::Relaxed)
     }
 
     /// Where the window of the game is on the screen, while it is in front.
@@ -147,7 +160,14 @@ impl GameMap {
     }
 }
 
-fn set(shared: &Shared, ctx: &egui::Context, synced: Option<Synced>, status: Status) {
+fn set_minimap(shared: &Shared, notify: &Arc<dyn Fn() + Send + Sync>, visible: bool) {
+    if shared.minimap_visible.swap(visible, Ordering::Relaxed) != visible {
+        shared.version.fetch_add(1, Ordering::Relaxed);
+        notify();
+    }
+}
+
+fn set(shared: &Shared, notify: &Arc<dyn Fn() + Send + Sync>, synced: Option<Synced>, status: Status) {
     let mut changed = false;
     if let Ok(mut now) = shared.synced.lock()
         && *now != synced
@@ -163,12 +183,12 @@ fn set(shared: &Shared, ctx: &egui::Context, synced: Option<Synced>, status: Sta
     }
     if changed {
         shared.version.fetch_add(1, Ordering::Relaxed);
-        ctx.request_repaint();
+        notify();
     }
 }
 
 /// The thread: looks at the game while this is on.
-fn watch_game(shared: Arc<Shared>, ctx: egui::Context) {
+fn watch_game(shared: Arc<Shared>, notify: Arc<dyn Fn() + Send + Sync>) {
     let mut ground: Option<(String, DiskGround)> = None;
     // The view of the last picture it was found in.
     let mut last: Option<View> = None;
@@ -197,13 +217,17 @@ fn watch_game(shared: Arc<Shared>, ctx: egui::Context) {
     let mut told: Option<f32> = None;
     // The last picture of the game, kept for when the window did not change.
     let mut kept: Option<capture::Frame> = None;
+    // Consecutive frames without the top-left minimap arrow (prevents 1-frame flicker).
+    let mut minimap_misses = 0u32;
     loop {
         if !shared.watch.load(Ordering::Relaxed) {
             last = None;
+            minimap_misses = 0;
+            set_minimap(&shared, &notify, false);
             if let Ok(mut rect) = shared.rect.lock() {
                 *rect = None;
             }
-            set(&shared, &ctx, None, Status::Off);
+            set(&shared, &notify, None, Status::Off);
             std::thread::sleep(Duration::from_millis(400));
             continue;
         }
@@ -225,6 +249,8 @@ fn watch_game(shared: Arc<Shared>, ctx: egui::Context) {
                     let picture = crate::camera_dir::Picture { pixels: &part.pixels, width: part.width, height: part.height, step: 4, rgb: [2, 1, 0] };
                     let reading = crate::camera_dir::read_auto(&picture, [0, 0, part.width, part.height], crate::camera_dir::MINIMAP_RADIUS * h);
                     if reading.is_some() {
+                        minimap_misses = 0;
+                        set_minimap(&shared, &notify, true);
                         fast_cycles += 1;
                         let bearing = follower.take(reading, Instant::now());
                         if let Ok(mut camera) = shared.camera.lock() {
@@ -239,7 +265,7 @@ fn watch_game(shared: Arc<Shared>, ctx: egui::Context) {
                         if turned || told_at.elapsed() >= Duration::from_millis(150) {
                             told = bearing;
                             told_at = Instant::now();
-                            ctx.request_repaint();
+                            notify();
                         }
                         // About fifty times a second: the camera turns slower than that, and
                         // every reading costs a little.
@@ -274,10 +300,12 @@ fn watch_game(shared: Arc<Shared>, ctx: egui::Context) {
             // back, its map may still be open as it was.
             kept = None;
             steady = 0;
+            minimap_misses = 0;
+            set_minimap(&shared, &notify, false);
             if let Ok(mut rect) = shared.rect.lock() {
                 *rect = None;
             }
-            set(&shared, &ctx, None, Status::NoGame);
+            set(&shared, &notify, None, Status::NoGame);
             std::thread::sleep(Duration::from_millis(250));
             continue;
         };
@@ -285,17 +313,29 @@ fn watch_game(shared: Arc<Shared>, ctx: egui::Context) {
             *rect = Some(frame.rect);
         }
         if !map_sync::map_open(&frame.pixels, frame.width, frame.height, 4, [2, 1, 0]) {
-            // The camera: the way the lighter wedge of the minimap points.
+            let height = frame.height as f32;
+            let picture = crate::camera_dir::Picture { pixels: &frame.pixels, width: frame.width, height: frame.height, step: 4, rgb: [2, 1, 0] };
+            // The minimap is in the top left corner during active gameplay (absent in menus, dialogs, cutscenes).
+            let search = [(0.01 * height) as usize, (0.01 * height) as usize, (0.36 * height) as usize, (0.26 * height) as usize];
             let wanted = shared.want_camera.load(Ordering::Relaxed);
-            if wanted {
-                let height = frame.height as f32;
-                let picture = crate::camera_dir::Picture { pixels: &frame.pixels, width: frame.width, height: frame.height, step: 4, rgb: [2, 1, 0] };
-                // The minimap is in the top left corner, wherever exactly.
-                let search = [(0.01 * height) as usize, (0.01 * height) as usize, (0.36 * height) as usize, (0.26 * height) as usize];
+            let has_minimap = if wanted {
                 let reading = crate::camera_dir::read_auto(&picture, search, crate::camera_dir::MINIMAP_RADIUS * height);
+                let found = reading.is_some();
                 let bearing = follower.take(reading, Instant::now());
                 if let Ok(mut camera) = shared.camera.lock() {
                     *camera = bearing.map(|bearing| (bearing, Instant::now()));
+                }
+                found
+            } else {
+                crate::camera_dir::locate(&picture, search, crate::camera_dir::MINIMAP_RADIUS * height).is_some()
+            };
+            if has_minimap {
+                minimap_misses = 0;
+                set_minimap(&shared, &notify, true);
+            } else {
+                minimap_misses = minimap_misses.saturating_add(1);
+                if minimap_misses >= 2 {
+                    set_minimap(&shared, &notify, false);
                 }
             }
             // One picture without the map is not the map closed (the game coming to the
@@ -307,10 +347,10 @@ fn watch_game(shared: Arc<Shared>, ctx: egui::Context) {
                 lost = 0;
                 tries = 0;
                 just_opened = false;
-                set(&shared, &ctx, None, Status::MapClosed);
+                set(&shared, &notify, None, Status::MapClosed);
             } else {
                 let status = *shared.status.lock().unwrap_or_else(|e| e.into_inner());
-                set(&shared, &ctx, None, if status == Status::Following { Status::Looking } else { status });
+                set(&shared, &notify, None, if status == Status::Following { Status::Looking } else { status });
             }
             std::thread::sleep(Duration::from_millis(if wanted { 45 } else { 100 }));
             continue;
@@ -319,16 +359,18 @@ fn watch_game(shared: Arc<Shared>, ctx: egui::Context) {
             just_opened = true;
         }
         closed = 0;
+        minimap_misses = 0;
+        set_minimap(&shared, &notify, false);
         if !shared.align.load(Ordering::Relaxed) {
             last = None;
-            set(&shared, &ctx, None, Status::MapOpen);
+            set(&shared, &notify, None, Status::MapOpen);
             std::thread::sleep(Duration::from_millis(250));
             continue;
         }
         // The tiles of the world, as the program has them now.
         let known = shared.map.lock().ok().and_then(|map| map.clone());
         let Some((dir, info)) = known else {
-            set(&shared, &ctx, None, Status::Looking);
+            set(&shared, &notify, None, Status::Looking);
             std::thread::sleep(Duration::from_millis(300));
             continue;
         };
@@ -369,7 +411,7 @@ fn watch_game(shared: Arc<Shared>, ctx: egui::Context) {
                 if just_opened && tries <= 3 {
                     map_sync::acquire(&shot, ground, player)
                 } else {
-                    set(&shared, &ctx, None, Status::Looking);
+                    set(&shared, &notify, None, Status::Looking);
                     map_sync::acquire_wide(&shot, ground, player)
                 }
             }),
@@ -393,10 +435,10 @@ fn watch_game(shared: Arc<Shared>, ctx: egui::Context) {
                 last = Some(found.view);
                 last_small = Some(small);
                 if steady >= 1 {
-                    set(&shared, &ctx, Some(Synced { view: found.view, rect: frame.rect, score: found.score }), Status::Following);
+                    set(&shared, &notify, Some(Synced { view: found.view, rect: frame.rect, score: found.score }), Status::Following);
                 } else {
                     // On its way (the map is being moved or zoomed), or found only once.
-                    set(&shared, &ctx, None, Status::Looking);
+                    set(&shared, &notify, None, Status::Looking);
                 }
             }
             None => {
@@ -407,7 +449,7 @@ fn watch_game(shared: Arc<Shared>, ctx: egui::Context) {
                 if lost >= 6 {
                     last = None;
                 }
-                set(&shared, &ctx, None, Status::Looking);
+                set(&shared, &notify, None, Status::Looking);
                 std::thread::sleep(Duration::from_millis(60));
             }
         }
@@ -454,10 +496,56 @@ mod capture {
         pub way: &'static str,
     }
 
+    #[cfg(windows)]
+    fn is_game_in_front() -> bool {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.0.is_null() {
+                return false;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 {
+                return false;
+            }
+            let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let mut buf = [0u16; 260];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                proc,
+                PROCESS_NAME_FORMAT(0),
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok();
+            let _ = CloseHandle(proc);
+            if !ok {
+                return false;
+            }
+            let path = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+            path.ends_with("genshinimpact.exe") || path.ends_with("yuanshen.exe")
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn is_game_in_front() -> bool {
+        false
+    }
+
     impl Capturer {
         /// The window of the game, if the game is in front.
         pub fn game(&mut self) -> Option<Grab> {
-            if crate::overlay::what_is_in_front() != crate::hotkey::FRONT_GAME {
+            if !is_game_in_front() {
                 // Another window is in front: the capture is let go (it is made again, in a
                 // moment, when the game is back).
                 #[cfg(windows)]
@@ -485,7 +573,7 @@ mod capture {
         pub fn region(&mut self, region: [usize; 4]) -> Option<Grab> {
             #[cfg(windows)]
             {
-                if crate::overlay::what_is_in_front() != crate::hotkey::FRONT_GAME {
+                if !is_game_in_front() {
                     self.wgc = None;
                     return None;
                 }

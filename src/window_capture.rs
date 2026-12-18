@@ -362,7 +362,6 @@ mod camera_live {
     fn the_camera_is_read_from_the_live_game() {
         let hwnd = unsafe { FindWindowW(w!("UnityWndClass"), PCWSTR::null()) }.expect("the game is not running");
         let mut capture = WindowCapture::new(hwnd).expect("the capture can not be started");
-        let settings = crate::minimap::Settings::default();
         let started = Instant::now();
         let mut follower = crate::camera_dir::Follower::default();
         let (mut shown, mut sure, mut total) = (0u32, 0u32, Duration::ZERO);
@@ -392,9 +391,9 @@ mod camera_live {
         }
         println!("{shown} readings, {sure} sure, {:?} to read one", total / shown.max(1));
         // The part of the picture with the minimap, to look at.
-        if let (Some(dir), Some(picture)) = (std::env::var_os("IRMINSUL_CAPTURE_OUT"), capture.grab().ok().flatten().or_else(|| None)) {
+        if let (Some(dir), Some(picture)) = (std::env::var_os("IRMINSUL_CAPTURE_OUT"), capture.grab().ok().flatten()) {
             let height = picture.height as f32;
-            let (cx, cy, r) = (settings.x * height, settings.y * height, settings.radius * height);
+            let (cx, cy, r) = (0.11 * height, 0.11 * height, crate::camera_dir::MINIMAP_RADIUS * height);
             let (left, top, side) = ((cx - r * 1.5).max(0.) as u32, (cy - r * 1.5).max(0.) as u32, (r * 3.) as u32);
             let mut out = image::RgbImage::new(side, side);
             for y in 0..side {

@@ -16,7 +16,7 @@ use crate::APP_ID;
 const RECENT_LINES: usize = 12;
 
 pub fn debug_dir() -> Result<PathBuf> {
-    let mut dir = eframe::storage_dir(APP_ID).context("Storage dir not found")?;
+    let mut dir = crate::storage_dir(APP_ID).context("Storage dir not found")?;
     dir.push("debug");
     Ok(dir)
 }

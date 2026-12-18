@@ -251,7 +251,7 @@ impl Tracker {
     pub fn new() -> Self {
         let locations = std::env::var_os("IRMINSUL_CHEST_LOCATIONS")
             .map(PathBuf::from)
-            .or_else(|| eframe::storage_dir(APP_ID).map(|dir| dir.join("chest_locations.json")));
+            .or_else(|| crate::storage_dir(APP_ID).map(|dir| dir.join("chest_locations.json")));
         let accounts = profiles::profiles_dir().ok().map(|dir| dir.join("chests"));
         Self::with_paths(locations, accounts)
     }

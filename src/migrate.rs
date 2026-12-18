@@ -61,7 +61,7 @@ pub fn migrate(old: &Path, new: &Path) -> Outcome {
 
 /// The data folder of a name, as the program (`eframe`) finds it.
 fn folder(app_id: &str) -> Option<PathBuf> {
-    eframe::storage_dir(app_id)
+    crate::storage_dir(app_id)
 }
 
 /// Run first thing when the program starts.

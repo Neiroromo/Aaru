@@ -21,7 +21,7 @@ pub fn profiles_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("IRMINSUL_PROFILES_DIR") {
         return Ok(dir.into());
     }
-    let mut dir = eframe::storage_dir(APP_ID).context("Storage dir not found")?;
+    let mut dir = crate::storage_dir(APP_ID).context("Storage dir not found")?;
     dir.push("profiles");
     Ok(dir)
 }

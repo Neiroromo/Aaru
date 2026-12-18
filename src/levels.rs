@@ -186,7 +186,7 @@ fn heights_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("IRMINSUL_FLOOR_HEIGHTS") {
         return Some(path.into());
     }
-    eframe::storage_dir(APP_ID).map(|dir| dir.join("floor_heights.json"))
+    crate::storage_dir(APP_ID).map(|dir| dir.join("floor_heights.json"))
 }
 
 impl FloorLocator {

@@ -76,11 +76,9 @@ fn clean(dir: &Path, rules: &[Rule], now: SystemTime) -> Cleaned {
 /// on the thread that draws).  Each is made once, and whoever wants it first makes it.
 pub fn preload() {
     crate::spawn_named("preload", || {
-        drop(crate::markers::data());
-        drop(crate::upgrade_store::data());
-        drop(crate::official_chests::all());
-        drop(crate::chests::kinds());
-        drop(crate::mob_watch::label_of(0));
+        // Only preload upgrade_store (used immediately on Hub/Characters).
+        // Map markers, chests, and mob tables stay lazy until Map tab is opened (~30 MB RAM saved).
+        let _ = crate::upgrade_store::data();
     });
 }
 

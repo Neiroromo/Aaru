@@ -4,7 +4,6 @@ use std::{env, io};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use winresource::WindowsResource;
 
 const COMMITS_API_URL: &str = "https://gitlab.com/api/v4/projects/83871005/repository/commits";
 const REPO_BASE_URL: &str = "https://gitlab.com/Dimbreath/animegamedata2/-/raw";
@@ -82,16 +81,8 @@ async fn main() -> io::Result<()> {
         fetch_achievement_goals(&goals_path).await;
     }
 
-    // Add icon to windows binary.
-    if env::var_os("CARGO_CFG_WINDOWS").is_some() {
-        WindowsResource::new()
-            .set_icon("assets/icon.ico")
-            .set("ProductName", "Aaru")
-            .set("FileDescription", "Aaru")
-            .set("OriginalFilename", "aaru.exe")
-            .set("InternalName", "aaru")
-            .compile()?;
-    }
+    // Tauri build embeds the Windows icon/manifest and validates tauri.conf.json.
+    tauri_build::build();
 
     #[cfg(all(unix, feature = "static-libpcap"))]
     {

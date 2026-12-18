@@ -224,7 +224,7 @@ fn calibrations_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("IRMINSUL_SCENE_CALIBRATIONS") {
         return Some(path.into());
     }
-    eframe::storage_dir(APP_ID).map(|dir| dir.join("scene_calibrations.json"))
+    crate::storage_dir(APP_ID).map(|dir| dir.join("scene_calibrations.json"))
 }
 
 /// Where the points teleported to are kept.  `IRMINSUL_TELEPORTS` replaces it.
@@ -232,7 +232,7 @@ fn teleports_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("IRMINSUL_TELEPORTS") {
         return Some(path.into());
     }
-    eframe::storage_dir(APP_ID).map(|dir| dir.join("teleport_points.json"))
+    crate::storage_dir(APP_ID).map(|dir| dir.join("teleport_points.json"))
 }
 
 /// Where what was learned is kept.  `IRMINSUL_SCENE_MAPS` replaces it.
@@ -257,7 +257,7 @@ fn path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("IRMINSUL_SCENE_MAPS") {
         return Some(path.into());
     }
-    eframe::storage_dir(APP_ID).map(|dir| dir.join("scene_maps.json"))
+    crate::storage_dir(APP_ID).map(|dir| dir.join("scene_maps.json"))
 }
 
 pub struct Scenes {

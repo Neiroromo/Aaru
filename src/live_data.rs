@@ -4,9 +4,13 @@
 //! The built-in data (`upgrade_data`) is a snapshot of the game's files and
 //! only changes with a new version of Aaru.  So that new content shows up
 //! without one, this asks the lunaris.moe database, which keeps the data of
-//! the versions to come, what is new in it.  It is checked when the program
-//! starts and every few hours after, costs two small requests when nothing is
-//! new, and what it finds is kept on disk, so it is there without a network.
+//! both the live version and the versions to come, what is new in it.  It also
+//! checks which ids are already in the live version of the game, so released
+//! characters and weapons drop out of the Upcoming view while remaining
+//! available as a fallback for the roster and planner.  It is checked when the
+//! program starts and every few hours after, costs a couple of small requests
+//! when nothing is new, and what it finds is kept on disk, so it is there
+//! without a network.
 //!
 //! Nothing about the player is sent; these are plain downloads.
 
@@ -34,7 +38,7 @@ const REFETCH_AFTER_SECS: i64 = 24 * 3600;
 const DETAILS_FRESH_SECS: i64 = 7 * 24 * 3600;
 /// Changes when what is stored for upcoming content gets more in it, so that
 /// what was stored before is fetched again.
-const FORMAT: u32 = 4;
+const FORMAT: u32 = 5;
 
 /// A talent, constellation or passive: its name and what it says.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -97,6 +101,10 @@ pub struct Upcoming {
     pub format: u32,
     /// The version of the data this was taken from.
     pub version: String,
+    /// The version of the game that is out now; `version` can be a newer one
+    /// that is still being tested.
+    #[serde(default)]
+    pub live_version: String,
     /// When it was fetched, in seconds since 1970.
     pub fetched_at: i64,
     pub characters: Vec<NewCharacter>,
@@ -107,6 +115,12 @@ pub struct Upcoming {
     pub official_characters: Vec<u32>,
     #[serde(default)]
     pub official_weapons: Vec<u32>,
+    /// The ids in the version of the game that is out now, while the fetched
+    /// data can be for a newer version that is still being tested.
+    #[serde(default)]
+    pub released_characters: Vec<u32>,
+    #[serde(default)]
+    pub released_weapons: Vec<u32>,
     /// The materials these need that the built-in data does not know.
     pub materials: BTreeMap<u32, Material>,
 }
@@ -126,8 +140,33 @@ impl Upcoming {
         self.official_weapons.is_empty() || self.official_weapons.contains(&id)
     }
 
+    pub fn is_released_character(&self, id: u32) -> bool {
+        self.released_characters.contains(&id)
+    }
+
+    pub fn is_released_weapon(&self, id: u32) -> bool {
+        self.released_weapons.contains(&id)
+    }
+
+    pub fn upcoming_characters(&self) -> impl Iterator<Item = &NewCharacter> {
+        self.characters
+            .iter()
+            .filter(|c| !self.is_released_character(c.id))
+    }
+
+    pub fn upcoming_weapons(&self) -> impl Iterator<Item = &NewWeapon> {
+        self.weapons
+            .iter()
+            .filter(|w| !self.is_released_weapon(w.id))
+    }
+
+    pub fn character(&self, id: u32) -> Option<&NewCharacter> {
+        self.characters.iter().find(|c| c.id == id)
+    }
+
+    /// Whether there are no unreleased characters or weapons left to show.
     pub fn is_empty(&self) -> bool {
-        self.characters.is_empty() && self.weapons.is_empty()
+        self.upcoming_characters().next().is_none() && self.upcoming_weapons().next().is_none()
     }
 }
 
@@ -145,12 +184,31 @@ fn cache_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("IRMINSUL_LIVE_DATA") {
         return Some(path.into());
     }
-    Some(eframe::storage_dir(APP_ID)?.join("live_data.json"))
+    Some(crate::storage_dir(APP_ID)?.join("live_data.json.gz"))
 }
 
 fn load_cache() -> Option<Upcoming> {
-    let bytes = std::fs::read(cache_path()?).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let path = cache_path()?;
+    if let Ok(bytes) = std::fs::read(&path) {
+        if bytes.starts_with(&[0x1f, 0x8b]) {
+            let mut dec = flate2::read::GzDecoder::new(bytes.as_slice());
+            if let Ok(u) = serde_json::from_reader(&mut dec) {
+                return Some(u);
+            }
+        } else if let Ok(u) = serde_json::from_slice(&bytes) {
+            return Some(u);
+        }
+    }
+    // Migrate seamlessly from legacy uncompressed live_data.json.
+    if std::env::var_os("IRMINSUL_LIVE_DATA").is_none() {
+        let legacy = crate::storage_dir(APP_ID)?.join("live_data.json");
+        if let Ok(bytes) = std::fs::read(&legacy)
+            && let Ok(u) = serde_json::from_slice::<Upcoming>(&bytes)
+        {
+            return Some(u);
+        }
+    }
+    None
 }
 
 fn save_cache(upcoming: &Upcoming) {
@@ -160,11 +218,20 @@ fn save_cache(upcoming: &Upcoming) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let temp = path.with_extension("json.tmp");
-    if let Ok(bytes) = serde_json::to_vec(upcoming)
-        && std::fs::write(&temp, bytes).is_ok()
+    let temp = path.with_extension("gz.tmp");
+    let ok = (|| -> anyhow::Result<()> {
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        serde_json::to_writer(&mut enc, upcoming)?;
+        let gz = enc.finish()?;
+        std::fs::write(&temp, gz)?;
+        std::fs::rename(&temp, &path)?;
+        Ok(())
+    })()
+    .is_ok();
+    if ok && std::env::var_os("IRMINSUL_LIVE_DATA").is_none()
+        && let Some(dir) = crate::storage_dir(APP_ID)
     {
-        let _ = std::fs::rename(&temp, &path);
+        let _ = std::fs::remove_file(dir.join("live_data.json"));
     }
 }
 
@@ -319,9 +386,8 @@ pub fn details(avatar_id: u32) -> Option<Arc<Details>> {
     have
 }
 
-/// Starts the checks in the background.  `ctx` is told to redraw when
-/// something new arrives.
-pub fn start(ctx: &egui::Context) {
+/// Starts the background checks and calls `notify` whenever new data arrives.
+pub fn start_with_notify(notify: Arc<dyn Fn() + Send + Sync>) {
     if std::env::var_os("IRMINSUL_NO_LIVE_DATA").is_some() {
         return;
     }
@@ -329,7 +395,6 @@ pub fn start(ctx: &egui::Context) {
     if requests().set(sender).is_err() {
         return;
     }
-    let ctx = ctx.clone();
     crate::spawn_named("live-data", move || {
         let runtime = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -369,7 +434,7 @@ pub fn start(ctx: &egui::Context) {
                                 if let Ok(mut state) = state().write() {
                                     *state = Arc::new(new);
                                 }
-                                ctx.request_repaint();
+                                notify();
                             }
                             Ok(None) => {}
                             Err(e) => tracing::warn!("unable to check for new game data: {e:#}"),
@@ -383,7 +448,7 @@ pub fn start(ctx: &egui::Context) {
                                     state.insert(id, Arc::new(details));
                                 }
                                 save_details();
-                                ctx.request_repaint();
+                                notify();
                             }
                             Err(e) => tracing::warn!("no texts for character {id}: {e:#}"),
                         },
@@ -398,7 +463,7 @@ pub fn start(ctx: &egui::Context) {
                                 if let Ok(mut state) = catalog_state().write() {
                                     *state = Arc::new(catalog);
                                 }
-                                ctx.request_repaint();
+                                notify();
                             }
                             Err(e) => tracing::warn!("no names of the items: {e:#}"),
                         },
@@ -634,12 +699,33 @@ fn missing_ids(list: &Value, known: impl Fn(u32) -> bool) -> BTreeSet<u32> {
         .collect()
 }
 
+/// The highest released version in the `versions` array of `version.json`.
+/// Test versions have a third number of 50 or more (such as `7.3.50`).
+fn live_version(versions: &Value) -> Option<String> {
+    versions
+        .as_array()?
+        .iter()
+        .filter_map(|v| {
+            let text = v.as_str()?;
+            let parts: Option<Vec<u32>> = text.split('.').map(|p| p.parse::<u32>().ok()).collect();
+            let parts = parts?;
+            parts
+                .get(2)
+                .is_none_or(|p| *p < 50)
+                .then(|| (parts, text.to_owned()))
+        })
+        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .map(|(_, text)| text)
+}
+
 async fn refresh(client: &reqwest::Client) -> Result<Option<Upcoming>> {
     let have = current();
-    let version = get_json(client, &format!("{API}/version.json")).await?["version"]
+    let info = get_json(client, &format!("{API}/version.json")).await?;
+    let version = info["version"]
         .as_str()
         .context("no version")?
         .to_owned();
+    let live = live_version(&info["versions"]).unwrap_or_else(|| version.clone());
 
     let characters = get_json(client, &format!("{API}/{version}/charlist.json")).await?;
     let weapons = get_json(client, &format!("{API}/{version}/weaponlist.json")).await?;
@@ -649,6 +735,7 @@ async fn refresh(client: &reqwest::Client) -> Result<Option<Upcoming>> {
     let new_weapons = missing_ids(&weapons, |id| built_in.weapons.contains_key(&id));
 
     let same_content = have.version == version
+        && have.live_version == live
         && have.format == FORMAT
         && have.characters.iter().map(|c| c.id).collect::<BTreeSet<_>>() == new_characters
         && have.weapons.iter().map(|w| w.id).collect::<BTreeSet<_>>() == new_weapons;
@@ -663,12 +750,34 @@ async fn refresh(client: &reqwest::Client) -> Result<Option<Upcoming>> {
             .filter_map(|(key, _)| id_of(key))
             .collect()
     };
+    let (released_characters, released_weapons) = if live == version {
+        (ids(&characters), ids(&weapons))
+    } else {
+        let rc = match get_json(client, &format!("{API}/{live}/charlist.json")).await {
+            Ok(list) => ids(&list),
+            Err(e) => {
+                tracing::warn!("unable to fetch released characters for {live}: {e:#}");
+                have.released_characters.clone()
+            }
+        };
+        let rw = match get_json(client, &format!("{API}/{live}/weaponlist.json")).await {
+            Ok(list) => ids(&list),
+            Err(e) => {
+                tracing::warn!("unable to fetch released weapons for {live}: {e:#}");
+                have.released_weapons.clone()
+            }
+        };
+        (rc, rw)
+    };
     let mut upcoming = Upcoming {
         format: FORMAT,
         version: version.clone(),
+        live_version: live,
         fetched_at: now_secs(),
         official_characters: ids(&characters),
         official_weapons: ids(&weapons),
+        released_characters,
+        released_weapons,
         ..Default::default()
     };
     for id in &new_characters {
@@ -1071,5 +1180,43 @@ mod tests {
             "3": {"enName": ""}
         });
         assert_eq!(missing_ids(&list, |id| id == 1), BTreeSet::from([2]));
+    }
+
+    #[test]
+    fn picks_highest_released_version() {
+        let v = serde_json::json!({
+            "versions": ["7.3.50", "7.3.0", "7.2.54", "7.2.0", "7.1.50.2"]
+        });
+        assert_eq!(live_version(&v["versions"]).as_deref(), Some("7.3.0"));
+
+        let v2 = serde_json::json!(["7.4.0", "7.3.50", "7.3.0"]);
+        assert_eq!(live_version(&v2).as_deref(), Some("7.4.0"));
+
+        let empty = serde_json::json!([]);
+        assert_eq!(live_version(&empty), None);
+    }
+
+    #[test]
+    fn upcoming_skips_released_entries() {
+        let mut up = Upcoming {
+            characters: vec![
+                NewCharacter {
+                    id: 147,
+                    ..Default::default()
+                },
+                NewCharacter {
+                    id: 142,
+                    ..Default::default()
+                },
+            ],
+            released_characters: vec![147],
+            ..Default::default()
+        };
+        let ids: Vec<u32> = up.upcoming_characters().map(|c| c.id).collect();
+        assert_eq!(ids, vec![142]);
+        assert!(!up.is_empty());
+
+        up.released_characters.push(142);
+        assert!(up.is_empty());
     }
 }
