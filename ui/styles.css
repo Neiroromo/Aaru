@@ -2562,6 +2562,86 @@ svg.ico-sm { width: 14px; height: 14px; }
 .wish-view-btn:hover { color: var(--text-1); }
 .wish-view-btn.active { background: #c084fc; color: #0b0c10; }
 
+/* Floating Back-to-Top Button (Wishes) */
+.scroll-top-btn {
+  position: fixed;
+  right: 26px;
+  bottom: 24px;
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px 0 11px;
+  border-radius: 999px;
+  background: rgba(15, 15, 22, 0.90);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  color: var(--text-1);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  transform: translateY(14px) scale(0.96);
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease, background 0.14s, border-color 0.14s;
+}
+.scroll-top-btn.visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+.scroll-top-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-focus);
+}
+.wish-lazy-sentinel {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  color: var(--text-3);
+  margin-top: 8px;
+}
+
+/* Notification Settings Inputs */
+.notif-time-inp {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+  color-scheme: dark;
+}
+.notif-time-inp:focus { border-color: var(--border-focus); }
+.notif-num-inp {
+  width: 68px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: center;
+  outline: none;
+}
+.notif-num-inp:focus { border-color: var(--border-focus); }
+.notif-inline-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 /* Grid Cards (matching screenshot) */
 .wish-grid {
   display: grid;

@@ -474,6 +474,7 @@ async function setPage(id) {
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.getElementById('page-' + id)?.classList.add('active');
   document.querySelectorAll('.nav-item[data-page]').forEach(b => b.classList.toggle('active', b.getAttribute('data-page') === id));
+  updateWishScrollTopBtn();
   await loadPageData(id, true);
 }
 
@@ -886,6 +887,14 @@ function renderHub() {
       </div>
     </div>` : '';
 
+  const wishKeyDot = hub.wish_url_fresh ? '' : (hub.wish_url_ready ? 'warn' : 'paused');
+  const wishKeyLabel = hub.wish_url_fresh
+    ? 'Ключ молитв: свежий'
+    : (hub.wish_url_ready ? 'Ключ молитв: устарел' : 'Ключ молитв: не получен');
+  const wishKeyTitle = hub.wish_url_fresh
+    ? `Ключ молитв актуален${hub.wish_url_age_secs != null ? ` (осталось ~${Math.max(1, 24 - Math.floor(hub.wish_url_age_secs / 3600))} ч)` : ''} — обновлять в игре не нужно. Нажмите, чтобы открыть «Молитвы».`
+    : 'Откройте «Историю молитв» в Genshin Impact, чтобы Aaru подхватила свежий ключ.';
+
   document.getElementById('page-hub').innerHTML = `
     ${updBannerHtml}
     ${(hub.capture_progress.failed || hub.capture_error) ? `
@@ -905,6 +914,7 @@ function renderHub() {
             <span class="pill ${keyMismatch ? 'key-mismatch clickable' : ''}" ${keyMismatch ? `onclick="selectProfile(${keyUid})"` : ''} ${keyTitle ? `title="${esc(keyTitle)}"` : ''}><span class="live-dot ${keyDotCls}"></span> ${keyLabel}</span>
             <span class="pill"><span class="live-dot ${hub.capturing ? '' : 'paused'}"></span> ${hub.capturing ? 'Захват активен' : 'Захват на паузе'}</span>
             <span class="pill clickable" onclick="openSettings('accounts')" title="Настройки связки с HoYoLAB"><span class="live-dot ${hlMeta.dot}"></span> ${hlMeta.pill}</span>
+            <span class="pill clickable" onclick="setPage('wishes')" title="${esc(wishKeyTitle)}"><span class="live-dot ${wishKeyDot}"></span> ${wishKeyLabel}</span>
           </div>
         </div>
         <div class="hero-bottom">
@@ -4270,6 +4280,7 @@ async function openSettings(tab = 'general') {
     <div class="settings-grid">
       <div class="settings-nav">
         <button class="nav-item ${tab==='general'?'active':''}" onclick="switchSetTab('general',this)">Общее и Трей</button>
+        <button class="nav-item ${tab==='notifications'?'active':''}" onclick="switchSetTab('notifications',this)">Уведомления</button>
         <button class="nav-item ${tab==='hotkeys'?'active':''}" onclick="switchSetTab('hotkeys',this)">Горячие клавиши</button>
         <button class="nav-item ${tab==='capture'?'active':''}" onclick="switchSetTab('capture',this)">Захват и Игра</button>
         <button class="nav-item ${tab==='good'?'active':''}" onclick="switchSetTab('good',this)">Экспорт GOOD</button>
@@ -4287,6 +4298,114 @@ async function openSettings(tab = 'general') {
           <div class="kicker" style="margin-top:6px;">Уведомления поверх игры</div>
           <div class="list-row"><div><strong>Попап синхронизации данных</strong><div class="sub">Сверху по центру экрана при подключении игры</div></div><span class="switch ${s.show_capture_popup?'on':''}" onclick="toggleSettingFlag('show_capture_popup',this)"></span></div>
           <div class="list-row"><div><strong>Живая лента изменений (лут)</strong><div class="sub">Слева внизу: мора, примогемы, предметы и апгрейды</div></div><span class="switch ${s.show_changes_popup?'on':''}" onclick="toggleSettingFlag('show_changes_popup',this)"></span></div>
+        </div>
+        <div class="settings-pane ${tab==='notifications'?'active':''}" id="sp-notifications">
+          ${(() => {
+            const n = Object.assign({
+              enabled: true, sound: true, mute_in_game: false, group_notifications: true,
+              dnd_enabled: false, dnd_start: '23:00', dnd_end: '08:00',
+              resin_near: true, resin_near_threshold: 180, resin_full: true,
+              checkin_available: true, transformer_ready: true,
+              home_coin_near: true, home_coin_near_pct: 90, home_coin_full: true,
+              daily_commissions: true, daily_commissions_time: '21:00',
+              expeditions_done: true,
+              event_started: true, event_ending_soon: true, event_ending_hours: 24,
+            }, s.notifications || {});
+            s.notifications = n;
+            return `
+              <div class="kicker">
+                <span>Системные уведомления Windows</span>
+                <button class="btn btn-sm" style="height:24px;padding:0 10px;font-size:11px;" onclick="invoke('test_notification');showToast('Тестовое уведомление отправлено','info')">Тест</button>
+              </div>
+              <div class="list-row">
+                <div><strong>Включить уведомления</strong><div class="sub">Работают в фоне, даже когда Aaru свёрнута в трей</div></div>
+                <span class="switch ${n.enabled?'on':''}" onclick="toggleNotifFlag('enabled',this)"></span>
+              </div>
+              <div class="list-row">
+                <div><strong>Звук уведомлений</strong></div>
+                <span class="switch ${n.sound?'on':''}" onclick="toggleNotifFlag('sound',this)"></span>
+              </div>
+              <div class="list-row">
+                <div><strong>Не показывать во время игры</strong><div class="sub">Подавлять Windows-уведомления, пока запущен Genshin Impact</div></div>
+                <span class="switch ${n.mute_in_game?'on':''}" onclick="toggleNotifFlag('mute_in_game',this)"></span>
+              </div>
+              <div class="list-row">
+                <div><strong>Группировать уведомления</strong><div class="sub">Объединять несколько уведомлений в одно · пауза между отправками не менее 3 мин.</div></div>
+                <span class="switch ${n.group_notifications !== false ? 'on' : ''}" onclick="toggleNotifFlag('group_notifications',this)"></span>
+              </div>
+
+              <div class="kicker" style="margin-top:10px;">Режим «Не беспокоить»</div>
+              <div class="list-row">
+                <div>
+                  <strong>Тихие часы</strong>
+                  <div class="sub">В указанный промежуток уведомления не присылаются</div>
+                </div>
+                <div class="notif-inline-ctrl">
+                  <input class="notif-time-inp" type="time" value="${esc(n.dnd_start)}" onchange="setNotifVal('dnd_start', this.value)" title="Начало тихих часов" />
+                  <span style="color:var(--text-3);font-size:12px;">—</span>
+                  <input class="notif-time-inp" type="time" value="${esc(n.dnd_end)}" onchange="setNotifVal('dnd_end', this.value)" title="Конец тихих часов" />
+                  <span class="switch ${n.dnd_enabled?'on':''}" onclick="toggleNotifFlag('dnd_enabled',this)"></span>
+                </div>
+              </div>
+
+              <div class="kicker" style="margin-top:10px;">Ресурсы и активности HoYoLAB</div>
+              <div class="list-row">
+                <div><strong>Почти заполнена смола</strong><div class="sub">Уведомить при достижении указанного порога (из 200)</div></div>
+                <div class="notif-inline-ctrl">
+                  <input class="notif-num-inp" type="number" min="120" max="195" step="5" value="${n.resin_near_threshold}" onchange="setNotifVal('resin_near_threshold', Math.max(120, Math.min(195, Number(this.value)||180)))" />
+                  <span class="switch ${n.resin_near?'on':''}" onclick="toggleNotifFlag('resin_near',this)"></span>
+                </div>
+              </div>
+              <div class="list-row">
+                <div><strong>Смола заполнена (200/200)</strong></div>
+                <span class="switch ${n.resin_full?'on':''}" onclick="toggleNotifFlag('resin_full',this)"></span>
+              </div>
+              <div class="list-row">
+                <div><strong>Доступна ежедневная отметка</strong><div class="sub">Если сегодня награда на сайте HoYoLAB ещё не забрана</div></div>
+                <span class="switch ${n.checkin_available?'on':''}" onclick="toggleNotifFlag('checkin_available',this)"></span>
+              </div>
+              <div class="list-row">
+                <div><strong>Доступен Параметрический преобразователь</strong></div>
+                <span class="switch ${n.transformer_ready?'on':''}" onclick="toggleNotifFlag('transformer_ready',this)"></span>
+              </div>
+              <div class="list-row">
+                <div><strong>Почти заполнены монеты Чайника</strong><div class="sub">Порог заполнения в процентах</div></div>
+                <div class="notif-inline-ctrl">
+                  <input class="notif-num-inp" type="number" min="50" max="98" step="5" value="${n.home_coin_near_pct}" onchange="setNotifVal('home_coin_near_pct', Math.max(50, Math.min(98, Number(this.value)||90)))" />
+                  <span style="color:var(--text-3);font-size:11.5px;">%</span>
+                  <span class="switch ${n.home_coin_near?'on':''}" onclick="toggleNotifFlag('home_coin_near',this)"></span>
+                </div>
+              </div>
+              <div class="list-row">
+                <div><strong>Монеты Чайника заполнены</strong></div>
+                <span class="switch ${n.home_coin_full?'on':''}" onclick="toggleNotifFlag('home_coin_full',this)"></span>
+              </div>
+              <div class="list-row">
+                <div><strong>Экспедиции завершены</strong><div class="sub">Когда есть готовые к сбору экспедиции</div></div>
+                <span class="switch ${n.expeditions_done?'on':''}" onclick="toggleNotifFlag('expeditions_done',this)"></span>
+              </div>
+              <div class="list-row">
+                <div><strong>Ежедневные поручения не выполнены / не забраны</strong><div class="sub">Напоминание после указанного местного времени</div></div>
+                <div class="notif-inline-ctrl">
+                  <input class="notif-time-inp" type="time" value="${esc(n.daily_commissions_time)}" onchange="setNotifVal('daily_commissions_time', this.value)" title="Время напоминания (местное)" />
+                  <span class="switch ${n.daily_commissions?'on':''}" onclick="toggleNotifFlag('daily_commissions',this)"></span>
+                </div>
+              </div>
+
+              <div class="kicker" style="margin-top:10px;">Игровые события</div>
+              <div class="list-row">
+                <div><strong>Началось новое событие</strong><div class="sub">Уведомление с названием события при его старте</div></div>
+                <span class="switch ${n.event_started?'on':''}" onclick="toggleNotifFlag('event_started',this)"></span>
+              </div>
+              <div class="list-row">
+                <div><strong>Событие скоро закончится</strong><div class="sub">За сколько часов до окончания напомнить</div></div>
+                <div class="notif-inline-ctrl">
+                  <input class="notif-num-inp" type="number" min="1" max="168" step="1" value="${n.event_ending_hours}" onchange="setNotifVal('event_ending_hours', Math.max(1, Math.min(168, Number(this.value)||24)))" />
+                  <span style="color:var(--text-3);font-size:11.5px;">ч</span>
+                  <span class="switch ${n.event_ending_soon?'on':''}" onclick="toggleNotifFlag('event_ending_soon',this)"></span>
+                </div>
+              </div>`;
+          })()}
         </div>
         <div class="settings-pane ${tab==='hotkeys'?'active':''}" id="sp-hotkeys">
           <div class="kicker">Горячие клавиши приложения</div>
@@ -4645,6 +4764,17 @@ async function toggleSettingFlag(key, el) {
   await autoSaveSettings();
   if (key === 'show_range' && currentPage === 'map') scheduleMapDraw();
 }
+async function toggleNotifFlag(key, el) {
+  if (!settingsCache.notifications) settingsCache.notifications = {};
+  settingsCache.notifications[key] = !settingsCache.notifications[key];
+  el.classList.toggle('on', settingsCache.notifications[key]);
+  await autoSaveSettings();
+}
+async function setNotifVal(key, val) {
+  if (!settingsCache.notifications) settingsCache.notifications = {};
+  settingsCache.notifications[key] = val;
+  await autoSaveSettings();
+}
 async function onRadarMetresInput(val) {
   const m = Math.max(40, Math.min(130, Number(val) || 90));
   const lbl = document.getElementById('radarMetresVal');
@@ -4841,11 +4971,109 @@ function getActiveWishBanner() {
   return vis[0];
 }
 
+let wishLazyList = [];
+let wishLazyRendered = 0;
+let wishLazyObserver = null;
+
+function renderWishCardHtml(p) {
+  const rankCls = `wish-r${p.rank}`;
+  const toneCls = p.rank === 5 ? p.pity_tone : `r${p.rank}`;
+  const outShort = p.rank === 5 ? wishOutcomeShort(p.outcome) : '';
+  const tip = [
+    `${p.name} (${p.rank}★)`,
+    `Пити: ${p.pity}`,
+    `Крутка: #${p.pull_num}`,
+    p.rank === 5 && p.outcome && p.outcome !== 'standard' ? wishOutcomeLabel(p.outcome) : '',
+    p.time,
+  ].filter(Boolean).join('\n');
+  const img = p.icon
+    ? `<img class="wish-card-img" src="${iconUrl(p.icon)}" loading="lazy" alt="${esc(p.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" /><div class="wish-card-fallback" style="display:none;">${esc(p.name)}</div>`
+    : `<div class="wish-card-fallback">${esc(p.name)}</div>`;
+  return `
+    <div class="wish-card ${rankCls} ${p.rank === 5 ? p.pity_tone : ''}" title="${esc(tip)}">
+      ${img}
+      <span class="wish-card-pity ${toneCls}">${p.pity}</span>
+      ${outShort ? `<span class="wish-card-out ${p.outcome}">${outShort}</span>` : ''}
+      <span class="wish-card-num">#${p.pull_num}</span>
+    </div>`;
+}
+
+function renderWishRowHtml(p) {
+  const pTone = p.rank === 5 ? p.pity_tone : 'neutral';
+  const outHtml = (p.rank === 5 && p.outcome && p.outcome !== 'standard')
+    ? `<span class="wish-out-badge ${p.outcome}">${wishOutcomeLabel(p.outcome)}</span>`
+    : `<span style="color:var(--text-3);">—</span>`;
+  const starCol = p.rank === 5 ? 'var(--gold)' : p.rank === 4 ? '#c084fc' : '#60a5fa';
+  return `
+    <tr>
+      <td style="font-family:var(--font-mono);color:var(--text-3);">#${p.pull_num}</td>
+      <td>
+        <div class="wish-item-cell">
+          ${p.icon ? `<img class="wish-item-ico" src="${iconUrl(p.icon)}" loading="lazy" alt="" onerror="this.style.display='none'" />` : ''}
+          <span class="wish-item-name wish-r${p.rank}">${esc(p.name)}</span>
+        </div>
+      </td>
+      <td style="font-family:var(--font-mono);font-weight:700;color:${starCol};">${p.rank}★</td>
+      <td><span class="wish-pity-tag ${pTone}">${p.pity}</span></td>
+      <td>${outHtml}</td>
+      <td style="font-family:var(--font-mono);font-size:12px;color:var(--text-2);white-space:nowrap;">${esc(p.time)}</td>
+    </tr>`;
+}
+
+function appendWishLazyBatch() {
+  if (wishLazyRendered >= wishLazyList.length) {
+    const sent = document.getElementById('wishLazySentinel');
+    if (sent) sent.remove();
+    if (wishLazyObserver) { wishLazyObserver.disconnect(); wishLazyObserver = null; }
+    return;
+  }
+  const batchSize = wishView === 'grid' ? 100 : 80;
+  const nextEnd = Math.min(wishLazyList.length, wishLazyRendered + batchSize);
+  const chunk = wishLazyList.slice(wishLazyRendered, nextEnd);
+  wishLazyRendered = nextEnd;
+
+  if (wishView === 'grid') {
+    const grid = document.getElementById('wishGridContainer');
+    if (grid) grid.insertAdjacentHTML('beforeend', chunk.map(renderWishCardHtml).join(''));
+  } else {
+    const tbody = document.getElementById('wishTableBody');
+    if (tbody) tbody.insertAdjacentHTML('beforeend', chunk.map(renderWishRowHtml).join(''));
+  }
+
+  const sent = document.getElementById('wishLazySentinel');
+  if (sent) {
+    if (wishLazyRendered >= wishLazyList.length) {
+      sent.remove();
+      if (wishLazyObserver) { wishLazyObserver.disconnect(); wishLazyObserver = null; }
+    } else {
+      sent.textContent = `Загружено ${grouped(wishLazyRendered)} из ${grouped(wishLazyList.length)}...`;
+    }
+  }
+}
+
+function updateWishScrollTopBtn() {
+  const btn = document.getElementById('wishScrollTopBtn');
+  const vp = document.getElementById('viewport') || document.querySelector('.viewport');
+  const shell = document.querySelector('#page-wishes .wish-history-shell');
+  if (!btn || !vp) return;
+  const depth = shell ? (vp.scrollTop - shell.offsetTop) : 0;
+  const show = currentPage === 'wishes' && !!shell && depth > 360;
+  btn.classList.toggle('visible', show);
+}
+
+function scrollWishesToTop() {
+  const vp = document.getElementById('viewport') || document.querySelector('.viewport');
+  const shell = document.querySelector('#page-wishes .wish-history-shell');
+  if (vp) vp.scrollTo({ top: shell ? shell.offsetTop : 0, behavior: 'smooth' });
+}
+
 function renderWishesListOnly() {
   const b = getActiveWishBanner();
   const wrap = document.getElementById('wishListWrap');
   const pagerEl = document.getElementById('wishPagerTop');
   if (!b || !wrap) return;
+
+  if (wishLazyObserver) { wishLazyObserver.disconnect(); wishLazyObserver = null; }
 
   // Sync toolbar active states
   document.querySelectorAll('.wish-star-pill[data-star]').forEach(btn => {
@@ -4866,8 +5094,9 @@ function renderWishesListOnly() {
   if (wishSort === 'newest') list = list.slice().reverse();
 
   const total = list.length;
+  wishLazyList = list;
+  wishLazyRendered = 0;
 
-  // Render count header (no pagination — all matching wishes shown on one page)
   if (pagerEl) {
     const word = (() => {
       const n100 = total % 100;
@@ -4888,32 +5117,12 @@ function renderWishesListOnly() {
           ? 'Откройте «Историю молитв» в Genshin Impact и нажмите «Загрузить из игры», либо импортируйте файл UIGF JSON.'
           : 'Попробуйте включить другие звёздности или очистить поиск.'}</div>
       </div>`;
+    updateWishScrollTopBtn();
     return;
   }
 
   if (wishView === 'grid') {
-    wrap.innerHTML = `<div class="wish-grid">${list.map(p => {
-      const rankCls = `wish-r${p.rank}`;
-      const toneCls = p.rank === 5 ? p.pity_tone : `r${p.rank}`;
-      const outShort = p.rank === 5 ? wishOutcomeShort(p.outcome) : '';
-      const tip = [
-        `${p.name} (${p.rank}★)`,
-        `Пити: ${p.pity}`,
-        `Крутка: #${p.pull_num}`,
-        p.rank === 5 && p.outcome && p.outcome !== 'standard' ? wishOutcomeLabel(p.outcome) : '',
-        p.time,
-      ].filter(Boolean).join('\n');
-      const img = p.icon
-        ? `<img class="wish-card-img" src="${iconUrl(p.icon)}" loading="lazy" alt="${esc(p.name)}" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" /><div class="wish-card-fallback" style="display:none;">${esc(p.name)}</div>`
-        : `<div class="wish-card-fallback">${esc(p.name)}</div>`;
-      return `
-        <div class="wish-card ${rankCls} ${p.rank === 5 ? p.pity_tone : ''}" title="${esc(tip)}">
-          ${img}
-          <span class="wish-card-pity ${toneCls}">${p.pity}</span>
-          ${outShort ? `<span class="wish-card-out ${p.outcome}">${outShort}</span>` : ''}
-          <span class="wish-card-num">#${p.pull_num}</span>
-        </div>`;
-    }).join('')}</div>`;
+    wrap.innerHTML = `<div class="wish-grid" id="wishGridContainer"></div><div class="wish-lazy-sentinel" id="wishLazySentinel"></div>`;
   } else {
     wrap.innerHTML = `
       <div class="wish-table-wrap">
@@ -4928,32 +5137,25 @@ function renderWishesListOnly() {
               <th>Дата и время</th>
             </tr>
           </thead>
-          <tbody>
-            ${list.map(p => {
-              const pTone = p.rank === 5 ? p.pity_tone : 'neutral';
-              const outHtml = (p.rank === 5 && p.outcome && p.outcome !== 'standard')
-                ? `<span class="wish-out-badge ${p.outcome}">${wishOutcomeLabel(p.outcome)}</span>`
-                : `<span style="color:var(--text-3);">—</span>`;
-              const starCol = p.rank === 5 ? 'var(--gold)' : p.rank === 4 ? '#c084fc' : '#60a5fa';
-              return `
-                <tr>
-                  <td style="font-family:var(--font-mono);color:var(--text-3);">#${p.pull_num}</td>
-                  <td>
-                    <div class="wish-item-cell">
-                      ${p.icon ? `<img class="wish-item-ico" src="${iconUrl(p.icon)}" loading="lazy" alt="" onerror="this.style.display='none'" />` : ''}
-                      <span class="wish-item-name wish-r${p.rank}">${esc(p.name)}</span>
-                    </div>
-                  </td>
-                  <td style="font-family:var(--font-mono);font-weight:700;color:${starCol};">${p.rank}★</td>
-                  <td><span class="wish-pity-tag ${pTone}">${p.pity}</span></td>
-                  <td>${outHtml}</td>
-                  <td style="font-family:var(--font-mono);font-size:12px;color:var(--text-2);white-space:nowrap;">${esc(p.time)}</td>
-                </tr>`;
-            }).join('')}
-          </tbody>
+          <tbody id="wishTableBody"></tbody>
         </table>
-      </div>`;
+      </div>
+      <div class="wish-lazy-sentinel" id="wishLazySentinel"></div>`;
   }
+
+  appendWishLazyBatch();
+
+  const sentinel = document.getElementById('wishLazySentinel');
+  const vp = document.getElementById('viewport') || document.querySelector('.viewport');
+  if (sentinel && wishLazyRendered < wishLazyList.length) {
+    wishLazyObserver = new IntersectionObserver((entries) => {
+      if (entries.some(e => e.isIntersecting)) {
+        appendWishLazyBatch();
+      }
+    }, { root: vp || null, rootMargin: '420px 0px' });
+    wishLazyObserver.observe(sentinel);
+  }
+  updateWishScrollTopBtn();
 }
 
 function renderWishes() {
@@ -5511,4 +5713,5 @@ function openCloseConfirmModal() {
   await listen('aaru://confirm-close', () => {
     openCloseConfirmModal();
   });
+  (document.getElementById('viewport') || document.querySelector('.viewport'))?.addEventListener('scroll', updateWishScrollTopBtn, { passive: true });
 })();

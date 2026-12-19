@@ -52,6 +52,7 @@ pub struct TauriSettings {
     pub auto_checkin: bool,
     pub auto_check_updates: bool,
     pub auto_install_updates: bool,
+    pub notifications: crate::notifications::NotificationSettings,
     pub overlay_hotkey: String,
     pub hoyoplay_dir: String,
     pub tracing_level: TracingLevel,
@@ -78,6 +79,7 @@ impl Default for TauriSettings {
             auto_checkin: true,
             auto_check_updates: true,
             auto_install_updates: false,
+            notifications: crate::notifications::NotificationSettings::default(),
             overlay_hotkey: "CapsLock".to_owned(),
             hoyoplay_dir: String::new(),
             tracing_level: TracingLevel::Default,
@@ -141,6 +143,8 @@ struct Backend {
     map_overlay_enabled: Arc<std::sync::atomic::AtomicBool>,
     overlay_edit_mode: Arc<std::sync::atomic::AtomicBool>,
     hud_wants_visible: Arc<std::sync::atomic::AtomicBool>,
+    wish_url_captured_at: Arc<std::sync::atomic::AtomicI64>,
+    wish_key_seq: Arc<std::sync::atomic::AtomicU64>,
     updater: Arc<crate::update::UpdateManager>,
     rt: tokio::runtime::Handle,
 }
@@ -168,6 +172,7 @@ struct OverlaySnapshotDto {
     capture_error: Option<String>,
     capture_progress: CaptureProgressDto,
     uid: Option<u32>,
+    wish_key_seq: u64,
     avatar_count: usize,
     item_count: usize,
     ach_done: usize,
@@ -394,6 +399,8 @@ struct HubSnapshot {
     ach_total: usize,
     ach_primos_left: u32,
     wish_url_ready: bool,
+    wish_url_fresh: bool,
+    wish_url_age_secs: Option<u64>,
     can_export_good: bool,
     can_sync_ach: bool,
     planner_goal_count: usize,
@@ -1493,6 +1500,24 @@ fn get_hub_snapshot(backend: tauri::State<'_, Arc<Backend>>) -> HubSnapshot {
         ach_total,
         ach_primos_left,
         wish_url_ready: backend.wish_rx.borrow().is_some(),
+        wish_url_fresh: {
+            let ready = backend.wish_rx.borrow().is_some();
+            let cap = backend
+                .wish_url_captured_at
+                .load(std::sync::atomic::Ordering::Relaxed);
+            ready && cap > 0 && (now_ts - cap) < 23 * 3600
+        },
+        wish_url_age_secs: {
+            let ready = backend.wish_rx.borrow().is_some();
+            let cap = backend
+                .wish_url_captured_at
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if ready && cap > 0 && now_ts >= cap {
+                Some((now_ts - cap) as u64)
+            } else {
+                None
+            }
+        },
         can_export_good: state.updated.characters_updated.is_some()
             && state.updated.items_updated.is_some(),
         can_sync_ach: state.updated.achievements_updated.is_some(),
@@ -4496,6 +4521,16 @@ fn quit_app(app: tauri::AppHandle, backend: tauri::State<'_, Arc<Backend>>) {
     app.exit(0);
 }
 
+#[tauri::command]
+fn test_notification(backend: tauri::State<'_, Arc<Backend>>) {
+    let sound = backend
+        .settings
+        .lock()
+        .map(|s| s.notifications.sound)
+        .unwrap_or(true);
+    crate::notifications::send_test_notification(sound);
+}
+
 /// Finds a live `ui/` directory on disk so UI edits take effect on reload (F5 / Ctrl+R)
 /// without rebuilding Rust. Returns `None` when distributed standalone, falling back to
 /// the embedded assets compiled into the binary.
@@ -4859,6 +4894,9 @@ fn get_overlay_snapshot(backend: tauri::State<'_, Arc<Backend>>) -> OverlaySnaps
             failed: state.capture_progress.failed,
         },
         uid,
+        wish_key_seq: backend
+            .wish_key_seq
+            .load(std::sync::atomic::Ordering::Relaxed),
         avatar_count: state.roster.characters.len(),
         item_count: state.roster.items.len(),
         ach_done,
@@ -5229,6 +5267,8 @@ pub fn run(
         map_overlay_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         overlay_edit_mode: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         hud_wants_visible: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        wish_url_captured_at: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+        wish_key_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         updater: crate::update::UpdateManager::new(),
         rt: rt_handle.clone(),
     });
@@ -5856,6 +5896,71 @@ pub fn run(
                 }
             });
 
+            // Watch wish URL capture (fresh authkey from Genshin Impact's webCaches)
+            {
+                let wb = setup_backend.clone();
+                let wh = handle.clone();
+                let mut wrx = setup_backend.wish_rx.clone();
+                if wrx.borrow().is_some() {
+                    wb.wish_url_captured_at.store(
+                        chrono::Utc::now().timestamp(),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
+                setup_backend.rt.spawn(async move {
+                    while wrx.changed().await.is_ok() {
+                        if wrx.borrow().is_some() {
+                            wb.wish_url_captured_at.store(
+                                chrono::Utc::now().timestamp(),
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            wb.wish_key_seq
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let _ = wh.emit("aaru://updated", ());
+                            let _ = wh.emit("aaru://overlay-sync", ());
+                        }
+                    }
+                });
+            }
+
+            // Start advanced Windows notifications background evaluator
+            {
+                let nb = setup_backend.clone();
+                crate::notifications::start_background(
+                    &setup_backend.rt,
+                    Arc::new(move || {
+                        let uid = nb
+                            .state_rx
+                            .borrow()
+                            .profile
+                            .as_ref()
+                            .map(|p| p.uid)
+                            .or_else(|| nb.settings.lock().ok().and_then(|s| s.active_profile));
+                        let (notif_cfg, russian) = nb
+                            .settings
+                            .lock()
+                            .map(|s| (s.notifications.clone(), matches!(s.language, Language::Ru)))
+                            .unwrap_or_default();
+                        let hoyolab = uid
+                            .map(crate::hoyolab::cached_snapshot)
+                            .unwrap_or_else(|| crate::hoyolab::HoYoSnapshot {
+                                status: "not_linked".to_owned(),
+                                ..Default::default()
+                            });
+                        let now_ts = chrono::Utc::now().timestamp();
+                        let evs = events::all(now_ts);
+                        crate::notifications::EvalContext {
+                            uid,
+                            settings: notif_cfg,
+                            game_running: game_launch::game_running(),
+                            russian,
+                            hoyolab,
+                            events: evs,
+                        }
+                    }),
+                );
+            }
+
             // Start live_data, mob_drops, hoyolab, and events refreshers.
             crate::mob_drops::start(&setup_backend.rt);
             {
@@ -6001,6 +6106,7 @@ pub fn run(
             install_update,
             restart_for_update,
             quit_app,
+            test_notification,
             open_hoyolab_login,
             save_hoyolab_cookies,
             set_auto_checkin,

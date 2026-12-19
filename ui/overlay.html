@@ -47,6 +47,49 @@
     border-radius: 13px;
   }
 
+  /* Wish Key Captured Pill (Top-Center Dynamic Pill) */
+  .ov-wish-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 11px;
+    padding: 9px 15px 9px 11px;
+    border-radius: 999px;
+    background: rgba(11, 11, 16, 0.92);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(240, 192, 90, 0.42);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72), 0 0 22px rgba(240, 192, 90, 0.14);
+    animation: ovWishIn 0.22s ease-out;
+  }
+  @keyframes ovWishIn {
+    from { opacity: 0; transform: translateY(-8px) scale(0.97); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .ov-wish-ico {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, rgba(240, 192, 90, 0.24), rgba(155, 212, 255, 0.12));
+    border: 1px solid rgba(240, 192, 90, 0.48);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    color: var(--gold-bright);
+  }
+  .ov-wish-txt { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  .ov-wish-title { font-size: 13px; font-weight: 700; color: var(--text-1); white-space: nowrap; }
+  .ov-wish-sub { font-size: 11px; color: var(--text-2); font-family: var(--font-mono); white-space: nowrap; }
+  .ov-wish-badge {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(74, 222, 128, 0.14);
+    border: 1px solid rgba(74, 222, 128, 0.36);
+    color: var(--ok);
+    flex-shrink: 0;
+  }
+
   /* Sync Popup */
   .ov-sync {
     width: 316px;
@@ -303,6 +346,7 @@
 
     <!-- Independently Draggable HUD Popups -->
     <div class="hud-slot" id="hudSync" data-slot="sync"></div>
+    <div class="hud-slot" id="hudWishKey" data-slot="wishkey"></div>
     <div class="hud-slot" id="hudMini" data-slot="mini"></div>
     <div class="hud-slot" id="hudNearby" data-slot="nearby"></div>
     <div class="hud-slot" id="hudChanges" data-slot="changes"></div>
@@ -324,9 +368,10 @@ function miconUrl(id) { return `http://aaru-micon.localhost/${id}.webp`; }
 // ==================== SHARED STATE ====================
 let editMode = false;
 let lastSnap = null;
-const previewForced = { sync: false, nearby: false, changes: false, mini: false, map: false };
+const previewForced = { sync: false, wishkey: false, nearby: false, changes: false, mini: false, map: false };
 
 let lastSession = 0, syncHideAt = 0, lastDoneKey = '', lastBatchId = 0;
+let lastWishKeySeq = -1, wishKeyHideAt = 0;
 const activeChanges = [];
 let hudVisible = false;
 
@@ -363,6 +408,7 @@ function applyAllLayout() {
   const w = window.innerWidth, h = window.innerHeight;
   const defaults = {
     sync: { left: Math.round((w - 316) / 2), top: 18 },
+    wishkey: { left: Math.round((w - 310) / 2), top: 20 },
     mini: { left: 200, top: 20 },
     nearby: { left: 22, top: Math.max(220, h - 380) },
     changes: { left: 22, top: Math.max(380, h - 190) },
@@ -709,6 +755,7 @@ function renderEditMenu() {
     <span style="font-size:11px;color:var(--gold-bright);font-weight:700;padding:0 4px;">Настройка окон:</span>
     <button class="hud-em-btn ${previewForced.map || lastSnap?.map_overlay_enabled ? 'on' : ''}" data-pv="map">Оверлей карты</button>
     <button class="hud-em-btn ${previewForced.sync ? 'on' : ''}" data-pv="sync">Синхронизация</button>
+    <button class="hud-em-btn ${previewForced.wishkey ? 'on' : ''}" data-pv="wishkey">Ключ молитв</button>
     <button class="hud-em-btn ${previewForced.nearby ? 'on' : ''}" data-pv="nearby">Рядом с вами</button>
     <button class="hud-em-btn ${previewForced.changes ? 'on' : ''}" data-pv="changes">Лента лута</button>
     <button class="hud-em-btn ${previewForced.mini ? 'on' : ''}" data-pv="mini">Маршрут</button>
@@ -774,6 +821,26 @@ async function refreshHud() {
     syncActive = true; syncEl.style.display = 'block';
     syncEl.innerHTML = `<div class="ov-sync"><div class="ov-sync-hd"><div class="ov-sync-title"><span class="dot live"></span><span>Aaru · Синхронизация (превью)</span></div></div></div>`;
   } else { syncEl.innerHTML = ''; syncEl.style.display = 'none'; }
+
+  // 1b. Wish Key Captured Pill (Top-Center Dynamic Pill — shown over Genshin even in Wish History screen!)
+  const wishKeyEl = document.getElementById('hudWishKey');
+  let wishKeyActive = false;
+  const seq = Number(snap.wish_key_seq || 0);
+  if (lastWishKeySeq < 0) {
+    lastWishKeySeq = seq;
+  } else if (seq > lastWishKeySeq) {
+    lastWishKeySeq = seq;
+    wishKeyHideAt = now + 5000;
+  }
+  if (now < wishKeyHideAt || (editMode && previewForced.wishkey)) {
+    wishKeyActive = true;
+    const uidText = snap.uid ? `UID ${snap.uid} · активен ~24 ч` : 'URL перехвачен · активен ~24 ч';
+    wishKeyEl.innerHTML = `<div class="ov-wish-pill"><div class="ov-wish-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 14.8 9.2 22 12 14.8 14.8 12 22 9.2 14.8 2 12 9.2 9.2Z"/></svg></div><div class="ov-wish-txt"><div class="ov-wish-title">Ключ молитв получен</div><div class="ov-wish-sub">${uidText}</div></div><span class="ov-wish-badge">ГОТОВО</span></div>`;
+    wishKeyEl.style.display = 'block';
+  } else {
+    wishKeyEl.innerHTML = '';
+    wishKeyEl.style.display = 'none';
+  }
 
   // 2. Live Loot Changes (only when top-left minimap is visible)
   const chgEl = document.getElementById('hudChanges');
@@ -855,6 +922,7 @@ async function refreshHud() {
   const shouldShow = editMode
     || showMapPanel
     || bigMapMarks.length > 0
+    || wishKeyActive
     || (inGameplay && (syncActive || activeChanges.length > 0 || (snap.nearby && snap.nearby.length > 0) || !!snap.active_route));
   if (shouldShow !== hudVisible) {
     hudVisible = shouldShow;
@@ -867,7 +935,7 @@ listen('aaru://overlay-edit', ev => {
   editMode = !!ev.payload;
   document.getElementById('hudRoot')?.classList.toggle('hud-edit-mode', editMode);
   if (!editMode) {
-    previewForced.sync = false; previewForced.nearby = false; previewForced.changes = false; previewForced.mini = false;
+    previewForced.sync = false; previewForced.wishkey = false; previewForced.nearby = false; previewForced.changes = false; previewForced.mini = false;
   }
   renderEditMenu();
   refreshHud();

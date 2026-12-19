@@ -43,6 +43,7 @@ mod live_data;
 mod markers;
 mod map_sync;
 mod map_tiles;
+mod notifications;
 mod route;
 mod session_log;
 mod official_chests;
