@@ -1,44 +1,44 @@
-# Как строилось отслеживание заданий, испытаний и событий (для себя, тезисами)
+# Quest, Challenge, and Event Tracking Logic (Design Notes)
 
-Статус на 2026-11-08: в картах включены **только сундуки**. Остальное работает, но выключено флагом `EXTRA_MARKS = false` в `src/monitor.rs` (код и данные на месте, включить одной строкой). Все разборы делались по логам `%APPDATA%\Irminsul\data\log\` (`census-*.log`, `track-*.log`, `probe-raw-*.log`) и `debug\timeline-*.log`.
+Status as of 2026-11-08: maps currently enable **chests only**. Other trackers are implemented behind `EXTRA_MARKS = false` in `src/monitor.rs` (code and data are in place and can be toggled with one line). All analysis was performed on logs under `%APPDATA%\Aaru\data\log\` (`census-*.log`, `track-*.log`, `probe-raw-*.log`) and `debug\timeline-*.log`.
 
-## 0. Общее
-- Трафик: пакеты игры (KCP), расшифровка ключом сессии. Ключ хранится в `session_key.bin`, KCP при подключении посреди сессии сдвигается на первый виденный номер сегмента (`skip_to` в `vendor/auto-artifactarium/src/kcp.rs`); `GameCommand.from_client` отличает команды клиента от сервера.
-- Команды (версия 2026-11; меняются с патчами): 20584 позиция игрока раз в 6 с (в поле 13 поворот yaw, в 14 позиция); 24007/5791 от клиента: движение (пользуйся для карты, не для выводов); 4469 объекты появились (гаджеты: id, группа, config, состояние); 20297 взаимодействие (kind 3 = сундук); 7608 изменение предметов (приходят дельты только при полном списке); 27748 вход в сцену; 26942 телепорт (id точки); 897 весь список заданий при входе; 26691 история обновилась; 24303 шаг задания (id, состояние 1..4, история); 4955 переменные шага.
-- Координаты: пиксель карты = (−s·z + a, −s·x + b); мир: s=1, a=−750, b=2321. Метки официальной карты смещены относительно объектов до ~12–30 px: сопоставление по ближайшему объекту И середине группы, допуск 14–32 px.
-- Наблюдение: игра присылает только невыполненное. Радиус: в ходу ~100–130 м (многие виды 190–260 м), при входе в сцену до ~580 м, некоторые виды «из любого места» (70800xxx, 70620xxx, 70950xxx, 73122xxx), одиночный окул 70520017 только ближе ~30 м (в пачке при входе его нет).
-- Правило безопасности: «не прислано» считается выполненным только для вида, про который известно, что его присылают на этом расстоянии. Любое присланное позже возвращает «не выполнено» (доверяем игре).
+## 0. Overview
+- **Traffic**: KCP game packets decrypted with the session key (`session_key.bin`). Mid-session attach advances KCP to the first observed segment (`skip_to` in `vendor/auto-artifactarium/src/kcp.rs`); `GameCommand.from_client` separates client vs. server commands.
+- **Commands** (2026-11 patch; IDs shift with game updates): `20584` player position every 6s (field 13 = yaw, field 14 = position); `24007`/`5791` client movement (for map display only, not inference); `4469` scene entities appear (gadgets: id, group, config, state); `20297` gadget interaction (`kind 3` = chest); `7608` item delta (only applied when full inventory is loaded); `27748` enter scene; `26942` teleport (waypoint id); `897` full quest list on login; `26691` story update; `24303` quest step (`id`, `state 1..4`, `story`); `4955` step variables.
+- **Coordinates**: map pixel = `(-s * z + a, -s * x + b)`; overworld: `s = 1, a = -750, b = 2321`. Official map pins can be offset by ~12–30 px from actual entities; matching uses both nearest entity and group centroid with a 14–32 px tolerance.
+- **Observation rule**: the server only sends uncompleted objects. Streaming radius is ~100–130 m while moving (190–260 m for many types), up to ~580 m on scene entry; some types stream from anywhere (`70800xxx`, `70620xxx`, `70950xxx`, `73122xxx`), while single oculus `70520017` only streams within ~30 m.
+- **Safety rule**: "not sent" is treated as completed **only** for types known to stream at that distance. Any object sent later immediately reverts its marker back to uncompleted (always trust the game server).
 
-## 1. Сундуки (включено)
-- Мир: `chests.rs` (трекер: гаджет сундука → найден; открытие по событию 20297 kind 3 и по наградам 7608 в окне 3 с), покрытие `coverage.rs` (прошёл рядом, сундука нет → «скорее всего открыт»).
-- Другие карты (Энканомия и т. д.): `chest_watch.rs`. Сундук прислан → закрыт; состояние 102 или открыл → открыт; прошёл ≤ радиуса радара дважды (трижды, если далеко) и не прислан → открыт. Радиус радара 40–130 м (настройка), подстраивается под наблюдаемую дальность сцены.
-- Открытый сундук, которого не видели при подключении (программу запустили позже): привязка к ближайшему неоткрытому сундуку того же уровня в 14 м / 25 м по высоте от игрока (`chests::chest_by_player`).
+## 1. Chests (Enabled)
+- **Overworld**: `chests.rs` (tracker: chest gadget → found; opened via `20297 kind 3` and `7608` rewards within a 3s window) + `coverage.rs` (walked nearby, no chest sent → likely opened).
+- **Sub-maps (Enkanomiya, etc.)**: `chest_watch.rs`. Chest sent → closed; state `102` or interaction → opened; passed within radar radius twice (three times at far range) without receiving it → opened. Radar radius is configurable (`40–130 m`) and adapts to observed scene streaming range.
+- **Unseen chest opened on late attach**: matched to the nearest unopened chest of the same tier within 14 m horizontal / 25 m vertical of the player (`chests::chest_by_player`).
 
-## 2. Окулы и феи (`object_watch.rs`, выключено)
-- Соответствие «вид объекта игры ↔ вид метки»: затравка (фея 70710010; окул 70520017 — только вблизи; 70800004/08/09/07 — из любого места) + обучение по совпадению позиций (≥4 наблюдений, ≥80 % на один вид).
-- Класс присылки (Local / Bulk / Anywhere) определяется по расстояниям первого появления. Проверка «отсутствует при входе» только для Bulk/Anywhere в пределах 420 м; одиночный окул так не проверять.
-- Фея: двор (70710006/07) состояние 203 = выполнена; метка фей сопоставляется объекту в 16 px.
+## 2. Oculi & Seelies (`object_watch.rs`, Disabled)
+- Mapping between game object types and map labels uses seed entries (Seelie `70710010`; local oculus `70520017`; global `70800004/08/09/07`) plus position-based learning (≥ 4 observations, ≥ 80% agreement).
+- Streaming class (`Local` / `Bulk` / `Anywhere`) is inferred from first-appearance distances. "Absent on scene entry" checks run only for `Bulk`/`Anywhere` within 420 m; never for `Local` oculi.
+- Seelie Court (`70710006/07`) state `203` = completed; matched to Seelie markers within 16 px.
 
-## 3. Головоломки и испытания (`puzzle_watch.rs`, выключено)
-- Объекты головоломки и сундук-награда в одной группе игры (group_id). Выполнено, если: сундук открыт (событие, entity → группа) или сундук (состояние None, не 101) появился позже остальных объектов группы (≥4 с) пока игрок ≤50 м от него.
-- Метка = ближайшая из группы «Сокровища с загадкой» (186) к объекту группы или к середине группы, ≤32 px, единственная (вторая не ближе чем в 1,5 раза).
-- Выполненные: монумент/пилларсы 70900007 состояние 201 (невыполненные 901), двор феи 203, шары 70360008 состояние 203; остальные объекты выполненной головоломки (камни, факелы, испытание на время) исчезают из присылки → проверка по отсутствию (вход: до 250 м, на время/шары до 200/120 м; в ходу ~половина: 100/80/60/180/80/90 м, два отчёта подряд).
-- Откат: объекты пришли к метке, отмеченной по отсутствию → снять.
-- Подбор: предмет +1..3 при полном списке, метка с тем же английским названием ≤8 м → собрана; срок возврата берётся из метки (`refresh`), у руды 72 ч (предположение).
+## 3. Puzzles & Challenges (`puzzle_watch.rs`, Disabled)
+- Puzzle objects and reward chests share the same `group_id`. Marked completed when the chest is opened or when a non-`101` reward chest spawns ≥ 4s after the rest of the group while the player is within 50 m.
+- Matched to the unique nearest marker in Group `186` ("Puzzle Treasures") within 32 px (second nearest must be > 1.5× farther).
+- Completed states: elemental monuments/pillars `70900007` state `201` (uncompleted `901`), Seelie Court `203`, orbs `70360008` state `203`; other puzzles (rocks, torches, time trials) disappear from streaming → verified by absence across two consecutive reports.
+- Rollback: if objects reappear at a marker marked by absence, the mark is cleared.
+- Gatherables: item delta `+1..3` with full inventory + matching English marker name within 8 m → marked collected for the label's `refresh` duration (72h assumed for ores).
 
-## 4. Задания (`quest_watch.rs`, выключено)
-- Список при входе (команда 897): история с шагами, все шаги 3 = выполнена; шаги со 2 = идёт; без шагов = в журнале (предложена). Обновления: 26691 (все шаги истории), 24303 (один шаг).
-- Метка → история: `src/data/quest_markers.json`. Названия меток через `…/map/point/info?point_id=N&lang=ru-ru` (поле content), названия историй из Dimbreath AnimeGameData + Project Amber (`gi.yatta.moe/api/v2/ru/quest`), совпадение по нормализованному названию, подтверждено вручную 1688→469 (Благословение семи Архонтов), 1701→20030, 1682→470. Покрытие ~68 из 647 меток.
-- Один шаг (24303 без 26691), например история 303: ничего не отмечаем.
+## 4. Quests (`quest_watch.rs`, Disabled)
+- Login list (`cmd 897`): story with steps; all steps `3` = finished; any step `2` = active; no steps = offered. Updates via `26691` (full story) and `24303` (single step).
+- Marker → story mapping stored in `src/data/quest_markers.json` (~68 of 647 markers mapped via normalized names from official map info + Dimbreath AnimeGameData + Project Amber).
+- Single-step updates (`24303` without `26691`) do not mark completion.
 
-## 5. Диагностика, которую оставил
-- `census-<дата>.log`: гаджеты (сцена, entity, id, группа, config, состояние, позиция), строки `quest`, `story`, `queststory`.
-- `track-<дата>.log`: все отчёты позиции (сцена, позиция, yaw, этаж, карта).
-- `commands in 20 s` в таймлайне: счётчик команд по типам.
+## 5. Diagnostics
+- `census-<date>.log`: gadgets (scene, entity, id, group, config, state, position) and `quest`/`story`/`queststory` lines.
+- `track-<date>.log`: position reports (scene, position, yaw, floor, map).
+- `commands in 20 s` in debug timeline: per-opcode packet counters.
 
-## 6. Как вернуть всё включённое
-1. `EXTRA_MARKS = true` в `src/monitor.rs`.
-2. Из ручных отметок учитывать только виды, которые собираются один раз (см. раздел 7).
+## 6. Re-enabling Extra Trackers
+1. Set `EXTRA_MARKS = true` in `src/monitor.rs`.
+2. Restrict manual marks to one-time collectibles only (see Section 7).
 
-## 7. Ручные отметки на карте (Map)
-- Отметить «собрано» можно только то, что собирается один раз и больше не появляется (окулы, сундуки, головоломки, находки). Всё, что сбрасывается (враги, растения, руда, диковинки, древесина, животные, рыба, полевые подборы), пока нельзя.
+## 7. Manual Map Marks
+- Only permanent one-time collectibles (oculi, chests, puzzles, one-time finds) can be manually marked as collected. Respawning objects (enemies, plants, ores, specialties, wood, wildlife, fish, investigation spots) are excluded.

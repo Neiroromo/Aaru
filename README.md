@@ -1,90 +1,73 @@
 # Aaru
 
-**English** · [Русский](README.ru.md)
-
 > Aaru is a fork of [konkers/irminsul](https://github.com/konkers/irminsul), the original packet-capture exporter for Genshin Impact. The original project is licensed under the MIT License, and the license file is kept in this repository.
 
-Aaru reads Genshin Impact's network traffic (packet capture, no screen scanning) and turns it into data you can use: a [Genshin Optimizer](https://frzyc.github.io/genshin-optimizer/) export in the GOOD format, a character and material browser, a farming planner, and a live map that knows what you have already collected.
+Aaru reads Genshin Impact's network traffic passively (packet capture, no screen scanning or memory injection) and turns it into a modern **Tauri v2** desktop companion with an **Obsidian Monochrome** interface: [Genshin Optimizer](https://frzyc.github.io/genshin-optimizer/) GOOD export, HoYoLAB dashboard, Wish History & luck analytics, character/weapon/material browser, farming planner, interactive map with in-game HUD overlays, and native Windows notifications.
 
 Nothing is injected into the game and no game files are modified.
 
 ## Features
 
-### Inherited from the original
+### Hub & HoYoLAB Integration
+- **Game Version & Capture Status**: live packet-capture status, session key UID binding (highlights key mismatch across accounts with one-click switching), HoYoLAB link status, and Wish Key freshness pill.
+- **Resin & Endgame Trackers**: Original Resin with live `+1` and `200/200` countdowns, Condensed / Fragile / Transient Resin counts, Spiral Abyss, Imaginarium Theater, and Stygian Onslaught.
+- **Expeditions & Daily Notes**: active/completed expeditions, Daily Commissions, Realm Currency, Parametric Transformer, and Weekly Boss discounts.
+- **HoYoLAB Daily Check-In**: 5-day reward strip with manual and automatic daily check-in.
+- **Active Events & Quick Summary**: shortest-to-longest active events list and compact Achievements + Planner overview.
 
-- Export of artifacts, weapons, materials and characters in the [GOOD](https://frzyc.github.io/genshin-optimizer/#/doc) format, to the clipboard or to a file, with settings for what to export
-- Achievement export and an achievement tracker
+### Wishes & Luck Analytics
+- **Active Banners** strip with live countdown timers.
+- **Wish History** in Grid and Table views with lazy loading (`IntersectionObserver`), sticky search/filter/sort toolbar, and floating **↑ Top** button.
+- **6 Analytics Metrics**: Median & Mean 5★ Pity, Effective Limited 5★ Cost, 50/50 Win Rate & Streak, Early 5★ Rate, Percentile Luck Index, and Pity Distribution Histogram.
+- **Import & Export**: UIGF v2/v3/v4 (**StarDB** with synthetic ID collision handling), native **Paimon.moe** backup JSON, duplicate-free merging, and direct in-game Wish URL capture (with an in-game top-center Dynamic Pill confirmation).
 
-### Added in this fork
+### Characters, Weapons, Materials & Planner
+- **Characters & Weapons**: element and weapon-type filters, keyboard `↑ / ↓` navigation, level & refinement (`R1–R5`) stat/passive preview with highlighted scaling values, and `Beta` tab for upcoming characters and weapons.
+- **Materials & Farming Planner**: combined level + ascension slider, total requirements summary, and **Show on Map** buttons jumping directly to specialties, enemies, bosses, or specific domains.
+- **GOOD Export & Achievements**: export characters, weapons, artifacts, and materials in [GOOD](https://frzyc.github.io/genshin-optimizer/#/doc) format to clipboard or file, plus achievement tracking and sync.
 
-**Account data**
+### Interactive Map & In-Game Overlays
+- **Official Interactive Map**: all regions, multi-level underground maps (`G / B1 / B2`), domain drop schedules, and regional tile pre-downloading.
+- **Farming Route Planner**: teleport-aware multi-stage farming routes with step-by-step navigation.
+- **In-Game HUD Overlays**: sync progress popup, live loot feed, Nearby Tracker with minimap-calibrated directional arrows, route mini-widget, map overlay, and big-map (`M`) marker alignment.
+- **Edit Mode (`Caps Lock`)**: tap to toggle the map overlay; hold to drag, resize, and configure all HUD popups with saved positions.
+- **3 Chest States + Run History**: opened/verified-missing chests are hidden, unverified chests are dimmed, and server-confirmed chests are highlighted.
 
-- Characters and Materials tabs with the data of the captured account, in English or Russian
-- Characters and weapons that are not yet in the built-in data are filled in from live game data
-- One profile per game account, always holding the freshest capture, with switching between accounts
-- Starting the game through HoYoPlay in a way that lets Aaru see its traffic, optional start with Windows, tray mode, and a progress popup while the capture runs
-- A "what changed" popup showing the mora and items you gained or spent while playing
-- Resuming the capture after restarting the program, without restarting the game; when the key of the connection can not be found, the map over the game says so instead of showing wrong data
-- A background log that is always written and thrown away when the program closes, unless you press the button in Power Tools to keep it (so a problem that cannot be repeated is still on record)
-
-**Planner**
-
-- Pick characters and weapons, set target levels and talents, and see in total what has to be farmed and how much of it you already have
-- Domains with the days they are open, the materials and artifacts they give, and their one-time first-clear rewards
-
-**Interactive map**
-
-- The official interactive map: all regions and underground places, floors, and filters for every kind of marker
-- The collected state is taken from the game itself for oculi, chests, puzzles, seelies, world quests and challenges, plus manual marks for what the game does not report
-- Your position and floor, and a map overlay that can be shown over the game with a hotkey
-- **Show on the map** for any material, from the Materials tab, the planner and the right-click menu: the plants, ores, enemies, ley lines and domains where it comes from
-- Weekly bosses, old one-time domains and artifact domains, with their rewards shown on click
-- Resin bosses are marked as such instead of showing a respawn time
-- **Markers over the game's own big map**: when the big map of the game is open, the chosen markers are drawn over it where they belong, follow it as it is moved and zoomed, and are shown only once the map is recognized
-- **What is near you**: a small list at the right of the game (it can be dragged) with the nearest chest, oculus, plant, ore or enemy of every kind chosen on the map: its name, how far, how much higher or lower, and an arrow to walk in, which follows the camera (read from the minimap, not from the game); when the last enemy of a camp is killed, its marker is marked done for a day
-
-**Route planner**
-
-- Choose materials or kinds of markers to farm, optionally counting teleport waypoints, and generate a route over all of them
-- The route is split into numbered stages (teleport, collect, then the next stage), drawn as colored lines with arrows that stay readable at any zoom, with the jumps between stages shown dashed
-- Step through the route with Start, Next step and Back; the map follows the current stage
-- Nearby points are collected together before the route moves on, and the floors of underground places are taken into account
-- Add a material to the route from its right-click menu; items that cannot be farmed in the open world are not offered
-
-**Events timeline**
-
-- Current and upcoming events from the game's official announcements, game versions, and periodic resets such as the Spiral Abyss and the Imaginarium Theater
+### Windows Notifications & Auto-Updates
+- **Native Windows Toast Notifications**: configurable per-category alerts (Resin near/full, HoYoLAB check-in, Parametric Transformer, Realm Currency near/full, completed Expeditions, Daily Commissions reminder at a chosen local time, and Event start/ending soon), automatic **notification grouping**, 3-minute anti-spam cooldown, and **Do Not Disturb** quiet hours.
+- **Auto-Update**: automatic checks via GitHub Releases with optional background download, PE header verification, atomic `aaru.exe` replacement, and one-click restart.
+- **System Tray & Single-Instance**: double-click LMB to restore from tray, optional minimize-to-tray, and close confirmation modal.
 
 ## Requirements
 
 - Windows 10 (version 1809 or newer) or Windows 11, 64-bit
-- Administrator rights. Aaru asks for them on start; they are needed to observe the game's traffic
-- [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe). The program needs it, and most systems already have it. [Official page](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
-- Internet access. Map tiles, icons, marker data and live game data are downloaded and cached
-- Optional: [Npcap](https://npcap.com/#download), only if you run the program with `--capture-backend pcap`
+- Administrator rights (needed to capture local game traffic via `pktmon`)
+- [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe)
+- Internet access for map tiles, icons, live game data, and HoYoLAB sync
+- Optional: [Npcap](https://npcap.com/#download) (only if running with `--capture-backend pcap`)
 
-The program is a single `aaru.exe`: all other data is built in, and the profiles and cache are stored in `%APPDATA%\Aaru`. If you used the program when it was called Irminsul, your data is copied there from `%APPDATA%\Irminsul` on the first start (the old folder is left as it was), and the startup task is renamed.
+Aaru is distributed as a single standalone `aaru.exe`. Profiles, settings, and caches are stored in `%APPDATA%\Aaru`.
 
-## Getting started
+## Getting Started
 
 1. Download `aaru.exe` from the [latest release](https://github.com/Neiroromo/Aaru/releases/latest).
 2. Run it and accept the administrator prompt.
-3. Start the packet capture, then start the game and enter the door (or use the built-in game launcher). Aaru has to be running before the game reaches the login handshake.
-4. When the checkmarks appear, the tabs fill with your data.
+3. Start Genshin Impact (or use the built-in launcher) so Aaru captures the login handshake.
+4. Once synced, all tabs populate automatically with your live account data.
 
-## Command line options
+## Command-Line Options
 
-- `--capture-backend <pktmon|pcap>` (`-b`): `pktmon` is the default and needs no driver; `pcap` needs Npcap and a build with the `pcap` feature
+- `--capture-backend <pktmon|pcap>` (`-b`): `pktmon` is the default and requires no driver; `pcap` requires Npcap and a build with the `pcap` feature
 - `--no-admin`: skip the automatic elevation prompt
 
 ## Building
 
-```
+```bash
 cargo build --release
 ```
 
-The build needs a network connection, because it fetches some game data.
+A network connection is required during the build to fetch game metadata.
 
 ## License
 
-MIT License, as in the original project. See `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+MIT License, as in the original project. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

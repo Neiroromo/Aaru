@@ -1,104 +1,103 @@
-# Что на карте можно отмечать как «сделано» — полные списки
+# Trackable Map Objects — Complete Lists
 
-Источник списков: все виды меток официальной карты (821 вид, группы и число точек взяты из `src/data/map_labels.json` и `map_points.json.gz`). Поле `refresh` самой карты: 24 = раз в 24 ч, 72 = раз в 72 ч, 0 = карта о сбросе ничего не говорит. Всё остальное (интервалы ресета руды, дерева и т. п., что относится к заданиям и событиям) — из знания игры; помечено «проверить».
+Source: all official interactive map marker types (821 types, groups, and point counts taken from `src/data/map_labels.json` and `map_points.json.gz`). Map `refresh` field: `24` = resets every 24h, `72` = resets every 72h, `0` = map provides no reset interval. Everything else (ore/wood respawn intervals, quests, events) comes from game knowledge; unverified items are marked "verify".
 
-Столбец «Как видно в трафике»:
-- **ЕСТЬ** — подтверждено по логам.
-- **ВЕРОЯТНО** — должно быть так же, как у сундуков, но не проверено.
-- **НЕТ ДАННЫХ** — в пакетах пока не искали.
+Column **"Traffic visibility"**:
+- **YES** — confirmed from packet logs.
+- **LIKELY** — expected to behave like chests, not yet verified.
+- **NO DATA** — not yet investigated in packet captures.
 
-## Часть 1. Берётся один раз, дальше состояние постоянное
+## Part 1. One-Time Collectibles (Permanent State)
 
-### 1.1. Сундуки и награды, которые лежат на карте
-| Что | Метки (id) | Точек | Как видно в трафике | Статус в программе |
+### 1.1. Chests and Open-World Rewards
+| Item | Labels (id) | Points | Traffic visibility | App status |
 |---|---|---|---|---|
-| Сундуки 5 уровней (обычный, богатый, драгоценный, роскошный, выдающийся) | 17, 44, 45, 46, 269 | 4 000 | ЕСТЬ: гаджет-сундук приходит закрытым (101) в радиусе ~100 м; открытый не присылается (в не-мировых сценах иногда 102) | Мир: трекер + покрытие. Другие карты: `chest_watch` |
-| Сундуки Моры («Опыт»): деревянный, каменный, Фонтейна, Натлан, гравийный, Нод-Край, Лунная, Снежная | 129, 359, 366, 596, 329, 723, 819, 838 | ~2 260 | ВЕРОЯТНО: те же гаджеты-сундуки | Нет |
-| Тайные комнаты: Племенные тайные пространства, Тайники, Тайная сокровищница дворянства, Хранилище Царства Теней, Тайный зал Миров | 639, 724, 792, 839, 793 | 21 | НЕТ ДАННЫХ | Нет |
-| Пещерные/закопанные: Buried Chest, Sealed Chest, Sand Pile, Dendro Pile, Rock | 69, 75, 439, 416, 884 | ~540 | ВЕРОЯТНО | Нет |
+| 5 Chest Tiers (Common, Exquisite, Precious, Luxurious, Remarkable) | 17, 44, 45, 46, 269 | 4,000 | YES: chest gadget arrives closed (`101`) within ~100 m; opened chests are not sent (non-overworld scenes occasionally send `102`) | Overworld: tracker + coverage. Other maps: `chest_watch` |
+| Mora Chests ("Experience"): Wooden, Stone, Fontaine, Natlan, Gravel, Nod-Krai, Lunar, Snezhnaya | 129, 359, 366, 596, 329, 723, 819, 838 | ~2,260 | LIKELY: same chest gadgets | Not tracked |
+| Secret Rooms: Tribal Secret Spaces, Stashes, Noble Treasury, Shadow Realm Vault, Secret Hall of Worlds | 639, 724, 792, 839, 793 | 21 | NO DATA | Not tracked |
+| Buried/Hidden: Buried Chest, Sealed Chest, Sand Pile, Dendro Pile, Rock | 69, 75, 439, 416, 884 | ~540 | LIKELY | Not tracked |
 
-### 1.2. Ценные предметы (группа «Ценные предметы»)
-Все берутся один раз и навсегда (исключений нет, если не сбросить аккаунт).
+### 1.2. Valuables ("Valuable Items" Group)
+All collected once permanently per account.
 
-| Что | id | Точек |
+| Item | id | Points |
 |---|---|---|
-| Анемокулы | 5 | 66 |
-| Геокулы | 6 | 131 |
-| Электрокулы | 194 | 181 |
-| Дендрокулы | 403 | 271 |
-| Гидрокулы | 508 | 271 |
-| Пирокулы | 626 | 271 |
-| Лунокулы | 694 | 271 |
-| Криокулы | 833 | 230 |
-| Багровый агат | 141 | 80 |
-| Падение теней | 834 | 73 |
-| Ключ-печати I–V | 320, 325, 326, 327, 328 | 62 |
-| Люменшпар | 357 | 83 |
-| Священная печать | 429 | 108 |
-| Лучистый спинокристалл | 356 | 159 |
-| Архаический камень | 184 | 9 |
-| Перо очищающего света | 470 | 36 |
-| Дух-карп | 554 | 50 |
-| Мнемонический кластер | 791 | 30 |
-| Шахматные фигуры, устройство, плита | 458, 466, 465 | 18 |
-| Удумбара, Фрагмент надписи Хварны | 471, 472 | 10 |
-| Ракушки (эхо, образ), карта сокровищ, ваучер | 182, 362, 383, 555, 271 | 0 (нет точек) |
+| Anemoculus | 5 | 66 |
+| Geoculus | 6 | 131 |
+| Electroculus | 194 | 181 |
+| Dendroculus | 403 | 271 |
+| Hydroculus | 508 | 271 |
+| Pyroculus | 626 | 271 |
+| Lunoculus | 694 | 271 |
+| Cryoculus | 833 | 230 |
+| Crimson Agate | 141 | 80 |
+| Shadowfall | 834 | 73 |
+| Key Sigils I–V | 320, 325, 326, 327, 328 | 62 |
+| Lumenspar | 357 | 83 |
+| Sacred Seal | 429 | 108 |
+| Radiant Spincrystal | 356 | 159 |
+| Archaic Stone | 184 | 9 |
+| Plume of Purifying Light | 470 | 36 |
+| Spirit Carp | 554 | 50 |
+| Mnemonic Cluster | 791 | 30 |
+| Chess Pieces, Device, Slate | 458, 466, 465 | 18 |
+| Udumbara, Khvarena Inscription Fragment | 471, 472 | 10 |
+| Conches (Echoing, Phantasmal), Treasure Map, Voucher | 182, 362, 383, 555, 271 | 0 (no points) |
 
-Как видно в трафике: окулы и прочее приходят как гаджеты (`7xxxxxxx`). Что предмет собран, видно по тому, что гаджет больше не присылается (как у сундуков). НЕТ ДАННЫХ: какие именно id у окулов. Забранные окулы можно увидеть ещё и по предмету в `cmd 7608` (счётчик окулов).
+Traffic visibility: Oculi and similar collectibles arrive as gadgets (`7xxxxxxx`). Collection is inferred when the gadget is no longer sent (same as chests). Collected oculi also increment the item counter in `cmd 7608`.
 
-### 1.3. «Сокровища с загадкой» (группа 186, 141 вид, ~3 500 точек)
-Всё в этой группе — разовые награды за решение головоломки или победу. Возможные исключения помечены.
+### 1.3. "Puzzle Treasures" (Group 186, 141 types, ~3,500 points)
+One-time rewards for solving puzzles or defeating challenges. Possible exceptions noted below.
 
-| Подгруппа | Виды (id) | Точек |
+| Subgroup | Types (id) | Points |
 |---|---|---|
-| Святилища Бездны | Мондштадт 8, Ли Юэ 9, Инадзума 212, Сумеру 411, Фонтейн 509, Натлан 577, Пограничье 703, Снежная 835 | ~75 |
-| **Феи** | Фея 18 (534 точки), Фея Электро 205 (82), Тёплая фея 148 (33) | 649 |
-| Испытания | На время 64 (756), Враг (уникальный) 79 (149), Элементальный монумент 70 (227), Загадка с факелами 71 (106), Мини-загадки 77 (855), Плиты света 231 (6), Тотем 647 (12) | ~2 100 |
-| Механизмы | Нажимная плита 67, Мельничный механизм 65, Огромная и малая куча камней 72, 73, Электропроводка 230, Зонды 258, Рукоять меча 259, Штормовой барьер 83, Кубы 216, Пневмоусия 499, Воздушный корабль 520 | ~330 |
-| Парящие/слаймы | Порхающая помидорка 68, Парящий Анемо слайм 66, Геограна 76, Illusion 270 | ~140 |
-| Региональные (Сумеру, Фонтейн, Натлан, Нод-Край) | Сумеру 369, Уникальные камни 353, Увядание 354, Первобытный обелиск 444 и др. 445–448, 460–464, 473–485, 542–562, 576–588 | ~1 000 |
-| Прочее | Местная легенда 547, Закопанный сундук 69, Доисторический лёд 155 | ~50 |
+| Shrines of Depths | Mondstadt 8, Liyue 9, Inazuma 212, Sumeru 411, Fontaine 509, Natlan 577, Borderland 703, Snezhnaya 835 | ~75 |
+| **Seelies** | Seelie 18 (534 pts), Electro Seelie 205 (82), Warming Seelie 148 (33) | 649 |
+| Challenges | Time Trial 64 (756), Unique Enemy 79 (149), Elemental Monument 70 (227), Torch Puzzle 71 (106), Mini-Puzzles 77 (855), Light Plates 231 (6), Totem 647 (12) | ~2,100 |
+| Mechanisms | Pressure Plate 67, Windmill 65, Large/Small Rock Piles 72/73, Relay Stones 230, Probes 258, Sword Hilt 259, Storm Barrier 83, Cubes 216, Pneumousia 499, Airship 520 | ~330 |
+| Floating/Slimes | Bloatty Floatty 68, Floating Anemo Slime 66, Geogranum 76, Illusion 270 | ~140 |
+| Regional (Sumeru, Fontaine, Natlan, Nod-Krai) | Sumeru 369, Unique Stones 353, Withering 354, Primal Obelisk 444, and 445–448, 460–464, 473–485, 542–562, 576–588 | ~1,000 |
+| Other | Local Legend 547, Buried Chest 69, Ancient Rime 155 | ~50 |
 
-Исключения (возможен ресет, проверить): Harvestable Plant 74, Порхающая помидорка 68, Geogranum 76.
+Exceptions (may respawn, verify): Harvestable Plant 74, Bloatty Floatty 68, Geogranum 76.
 
-Как видно в трафике: ЕСТЬ для некоторых (Time Trial: гаджет 70350093 в состоянии 202; Монумент стихий; Seal Location: 70590044–48 в состоянии 201). Для фей: гаджет феи, вероятно, 70710010 (две точки в мире), но в Энканомии совпадений не нашлось, потому что лог `probe-raw` обрезается на 600 пакетов каждого вида. Выполнена ли фея — по логике то же, что у сундуков: «рядом, а гаджета нет».
+Traffic visibility: YES for several (Time Trial: gadget `70350093` state `202`; Elemental Monument; Seal Location: `70590044–48` state `201`). Seelie gadget is likely `70710010`; completion follows the same "nearby, gadget absent" logic as chests.
 
-### 1.4. Телепорты и разблокируемое
-Разблокировал один раз: Статуи Семерых (2), Телепорты (3), Подземелья (154), точки Нод-Край/Снежной/Мерроп (693, 518, 761 и т. п.), Обелиски, Места Пустоты, Фаза-ворота (253, 322), Смотровые площадки (85), Фейский сад (147), Прочие метки местности (Cave, Path, Dendro и т. д.). НЕТ ДАННЫХ; открытое видно по пакету списка точек при входе (его ещё не искали).
+### 1.4. Waypoints & Unlockables
+Unlocked once: Statues of The Seven (2), Teleport Waypoints (3), Domains (154), regional waypoints (693, 518, 761, etc.), Obelisks, Phase Gates (253, 322), Viewpoints (85), Seelie Courts (147), and misc terrain markers. NO DATA; unlocked status is sent in the login waypoint packet (not yet decoded).
 
-### 1.5. Прочие разовые находки («Опыт»)
-Разовые подборы и взаимодействия: Книги 111, Рецепты 112, Цветок Древности 828, Янтарь 361, Аранара 395, 424, Seal Location I–V (260, 321, 332, 330, 331), Бакэ-Данки 264, Необычный хиличурл 87, Неповторимые события: Восемь каменных плит 156, Три коробки 159, Таинственные резьбы 268, Знаки и ключи (574 Ключ, 575 Нефритовый фрагмент, 601 Ночной нефрит, 602 Разбитый камень, 640 Пропуск, 641 Ключ Курьера, 642, 664 Бутылка, 672–735 фрагменты, карточки, жетоны, 760 Фонари клятвы, 763 Обмен секретами, 766–767, 789, 794 Книги миллиардов, 795, 825, 842, 884), Взаимодействия с наградой 317, Интерактивный текст 453, Кресник (Нод-Край) 840, 841, Лунная жемчужина 682, Квесты мира 52.
+### 1.5. Other One-Time Finds ("Experience")
+One-time pickups & interactions: Books 111, Recipes 112, Ancient Flower 828, Amber 361, Aranara 395/424, Seal Locations I–V (260, 321, 332, 330, 331), Bake-Danuki 264, Unusual Hilichurl 87, Eight Stone Tablets 156, Three Boxes 159, Mysterious Carvings 268, Keys/Tokens/Fragments (574, 575, 601, 602, 640–642, 664, 672–735, 760, 763, 766–767, 789, 794–795, 825, 842, 884), Reward Interactions 317, Interactive Text 453, World Quests 52.
 
-### 1.6. Задания (не метки на карте)
-Разовые: сюжетные задания, задания мира (метка 52, ~650 точек), события, достижения (cmd есть: `AchievementAllDataNotify`, уже читаем), Чайник (приглашения), награды боевого пропуска. Статус и завершение должны приходить в списке заданий при входе в игру (пока не расшифровано). Выполненное задание в трафике: пропажа маркера в списке; сейчас не читается. Это объясняет, почему задания остаются на карте.
+### 1.6. Quests (Non-Map Markers)
+One-time: Archon/Story Quests, World Quests (marker 52, ~650 points), Events, Achievements (`AchievementAllDataNotify`, already decoded), Teapot Gift Sets, Battle Pass rewards.
 
-## Часть 2. Сбрасывается через время
+## Part 2. Respawning / Timed Objects
 
-| Что | Интервал | Метки | Точек | Как видно в трафике |
+| Item | Interval | Labels | Points | Traffic visibility |
 |---|---|---|---|---|
-| Противники (рядовые, элитные) | 24 ч (по карте) | вся группа 50: 112 видов (хиличурлы, слаймы, Фатуи, руины и др.) | ~15 000 | ЕСТЬ: приходят как монстры; убитый исчезает |
-| Боссы (еженедельные) | еженедельно (проверить) | 132–138, 157, 181 и др. (по одному) | ~60 | НЕТ ДАННЫХ |
-| Местная диковинка | 72 ч (по карте) | вся группа 10: 63 вида (Кор ляпис, Стеклянные колокольчики и др.) | ~5 000 | ЕСТЬ: гаджеты сбора (`7052xxxx`, `7054xxxx`) без состояния |
-| Руда | ~3 суток (проверить) | 15, 16, 80, 139, 142, 172, 202, 507, 702 | ~5 800 | ЕСТЬ: гаджеты сбора |
-| Растения и ингредиенты | 1–2 суток (проверить) | вся группа 60: 65 видов (мята, яблоки, ягоды, грибы…) | ~25 000 | ЕСТЬ: гаджеты сбора |
-| Древесина | сутки и больше (проверить) | вся группа 173: 33 вида | ~12 000 | ВЕРОЯТНО |
-| Животные | при перезагрузке зоны | вся группа 273: 121 вид | ~7 000 | ЕСТЬ: гаджеты 70290xxx |
-| Рыба | не кончается | группа 232: 60 видов | ~600 | не нужно |
-| Полевые подборы («Опыт»): Артефакты 114, Мора 127, Продукты 130, Оружие 223, Руда 224, Целебные места 367, Гео-печати 128, Электрогранум 208, Дендрогранум 404, Штормовой камень 267, Грибы-прыгуны 406, Кристальные жуки 623 и др. | зависит | ~7 000 | ВЕРОЯТНО |
-| Цветки артерий земли 572 | после срабатывания; награды ограничены сутками | 265 | ЕСТЬ: гаджет есть, пока не сработал |
-| Костры, факелы, жаровни, котлы 144–146 | сброс при перезагрузке (проверить) | ~290 | НЕТ ДАННЫХ |
-| Торговцы 171 | магазин обновляется | 128 | НЕТ ДАННЫХ |
-| Подземелья (Domain) 154 | ежедневно / еженедельно | 74 | не метки, а счётчики |
+| Enemies (Common, Elite) | 24h (per map) | Group 50: 112 types | ~15,000 | YES: arrive as monsters; disappear on death |
+| Bosses (Weekly) | Weekly (verify) | 132–138, 157, 181, etc. | ~60 | NO DATA |
+| Local Specialties | 72h (per map) | Group 10: 63 types | ~5,000 | YES: gather gadgets (`7052xxxx`, `7054xxxx`), stateless |
+| Ores | ~3 days (verify) | 15, 16, 80, 139, 142, 172, 202, 507, 702 | ~5,800 | YES: gather gadgets |
+| Plants & Ingredients | 1–2 days (verify) | Group 60: 65 types | ~25,000 | YES: gather gadgets |
+| Wood | 1+ day (verify) | Group 173: 33 types | ~12,000 | LIKELY |
+| Wildlife | On area reload | Group 273: 121 types | ~7,000 | YES: gadgets `70290xxx` |
+| Fishing Spots | Unlimited | Group 232: 60 types | ~600 | Not needed |
+| Investigation Spots ("Experience"): Artifacts 114, Mora 127, Food 130, Weapons 223, Ore 224, etc. | Varies | ~7,000 | LIKELY |
+| Ley Line Blossoms 572 | On trigger; daily cap | 265 | YES: gadget present until triggered |
+| Campfires, Torches, Braziers, Cooking Pots 144–146 | On reload (verify) | ~290 | NO DATA |
+| Merchants 171 | Shop refresh | 128 | NO DATA |
+| Domains 154 | Daily / weekly | 74 | Tracked by counters, not markers |
 
-### Задания и события со сбросом
-Ежедневные поручения (4:00 сервера), еженедельные боссы и награды подземелий (понедельник 4:00), Параметрический трансформер (еженедельно), Витая Бездна (1-го и 16-го числа), Театр воображения (раз в месяц), ежедневные награды Чайника и цветков артерий земли. НЕТ ДАННЫХ в программе.
+### Periodic Quests & Resets
+Daily Commissions (04:00 server time), Weekly Bosses & Domain rewards (Monday 04:00), Parametric Transformer (weekly), Spiral Abyss (1st & 16th), Imaginarium Theater (monthly), Teapot & Ley Line daily rewards.
 
-## Что уже отслеживается
-- Сундуки в мире (трекер + покрытие), сундуки на других картах (`chest_watch`: игра прислала → закрыт; открыл / состояние 102 / прошёл рядом в радиусе 90 м и не прислали → открыт).
-- Всё остальное на карте отмечается только вручную.
+## Currently Tracked
+- Overworld chests (tracker + coverage) and chests on sub-maps (`chest_watch`: sent by game → closed; opened / state `102` / walked within radar radius without seeing it → opened).
+- Everything else on the map is marked manually.
 
-## Что видно в трафике, итог проверки
-- Каждый «объект» приходит как гаджет с типом (`gadget_id`, 8 цифр), группой, `config_id`, состоянием (`101`, `102`, `201`–`204`, `300`–`302`, `902`).
-- Состояния: `101` сундук закрыт, `102` открыт, `201` обычная механика, `202` испытание на время, `203` переключатель день/ночь, `301/302` треугольные механизмы.
-- Монстры, NPC и феи — отдельными пакетами, и в первом логе их нет: `probe-raw` режет 4469 на 600 пакетах за день. Поэтому сейчас добавлена перепись: **`census-<дата>.log`**.
-- Фея видна в трафике, только если это гаджет. Если её пакет другой (NPC/монстр), понадобится другой разбор пакета.
+## Packet Traffic Summary
+- Each world object arrives as a gadget with an 8-digit `gadget_id`, `group_id`, `config_id`, and `state` (`101`, `102`, `201`–`204`, `300`–`302`, `902`).
+- States: `101` chest closed, `102` opened, `201` standard mechanism, `202` time trial, `203` day/night switch, `301/302` triangular mechanisms.
+- Monsters, NPCs, and Seelies use separate packets; `census-<date>.log` records full entity censuses for diagnostics.
